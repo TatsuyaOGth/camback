@@ -43,21 +43,22 @@ func (a *app) doctorCmd() *cobra.Command {
 		Long: `doctor checks what camback needs and reports each item as OK, WARN or FAIL,
 with what to do about it: exiftool, the config file, each remote (name lookup,
 TCP connection, host key, login, SFTP), each camera's dest and sha256sum on
-the NAS, and the memory cards that are inserted.
+the NAS, each remote's log_dir, and the memory cards that are inserted.
 
 Without --write-test nothing is written to the NAS, and sha256sum is checked
 against a file already in dest. As with "camback run", an unknown host key
 is shown and added to known_hosts if you trust it.
 
---write-test writes a probe file into each camera's dest (or, if dest does
-not exist yet, the nearest folder above it) and removes it again. It checks
+--write-test writes a probe file into each camera's dest and each log_dir
+(or, if one does not exist yet, the nearest folder above it) and removes it
+again. It checks
 that camback can write there, that sha256sum on the NAS hashes the same file
 (shell_path_map), and that file_mode and dir_mode are applied. On a shared
 folder with Windows ACLs, chmod may change the ACL of the probe.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return a.doctor(cmd.Context(), writeTest) },
 	}
-	cmd.Flags().BoolVar(&writeTest, "write-test", false, "write and remove a probe file in each camera's dest")
+	cmd.Flags().BoolVar(&writeTest, "write-test", false, "write and remove a probe file in each camera's dest and each log_dir")
 	return cmd
 }
 
@@ -226,7 +227,10 @@ func (a *app) doctorRemote(ctx context.Context, d *doctor, cfg *config.Config, n
 			return err
 		}
 	}
-	return nil
+	if r.LogDir != "" {
+		d.logDir(t, name, r, writeTest)
+	}
+	return ctx.Err()
 }
 
 // connection reports each stage of connecting up to the one that failed.
@@ -340,7 +344,38 @@ func (d *doctor) dest(ctx context.Context, t transport.Transport, remoteName str
 		d.report(statusSkip, "write access", "not checked; use --write-test", "")
 		return
 	}
-	d.writeTest(t, r, dir, shellNote)
+	d.writeTest(t, r, dir, true, shellNote)
+}
+
+// logDir checks the folder where the remote keeps the logs of every PC.
+func (d *doctor) logDir(t transport.Transport, remoteName string, r config.Remote, writeTest bool) {
+	d.section(fmt.Sprintf("Logs (%s:%s)", remoteName, r.LogDir))
+	const what = "log_dir"
+	dir := transport.Path(r.LogDir)
+	fi, err := t.Stat(dir)
+	switch {
+	case err == nil && fi.IsDir:
+		d.report(statusOK, what, "exists", "")
+	case err == nil:
+		d.report(statusFail, what, "is a file, not a folder", "change log_dir in the config")
+		return
+	case errors.Is(err, fs.ErrNotExist):
+		dir, err = existingParent(t, dir)
+		if err != nil {
+			d.report(statusFail, what, err.Error(), "")
+			return
+		}
+		d.report(statusWarn, what, "does not exist yet",
+			"camback creates it on the first run; if logs were saved there before, check log_dir")
+	default:
+		d.report(statusFail, what, err.Error(), fmt.Sprintf("check that %s may read it", r.User))
+		return
+	}
+	if !writeTest {
+		d.report(statusSkip, "write access", "not checked; use --write-test", "")
+		return
+	}
+	d.writeTest(t, r, dir, false, "")
 }
 
 // remoteHashReadOnly compares sha256sum on the NAS with a download of a
@@ -383,9 +418,9 @@ func (d *doctor) remoteHash(err error, okDetail, shellNote string) {
 	}
 }
 
-// writeTest writes a probe file in dir, checks sha256sum and the modes on
-// it, and removes it.
-func (d *doctor) writeTest(t transport.Transport, r config.Remote, dir transport.Path, shellNote string) {
+// writeTest writes a probe file in dir, checks sha256sum (with checkHash)
+// and the modes on it, and removes it.
+func (d *doctor) writeTest(t transport.Transport, r config.Remote, dir transport.Path, checkHash bool, shellNote string) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		d.report(statusFail, "write access", err.Error(), "")
@@ -407,8 +442,10 @@ func (d *doctor) writeTest(t transport.Transport, r config.Remote, dir transport
 	}
 	d.report(statusOK, "write access", "can write in "+dir.String(), "")
 
-	sum := sha256.Sum256(buf)
-	d.remoteHash(hashing.CheckRemote(t, probe, hex.EncodeToString(sum[:])), "matches the probe file", shellNote)
+	if checkHash {
+		sum := sha256.Sum256(buf)
+		d.remoteHash(hashing.CheckRemote(t, probe, hex.EncodeToString(sum[:])), "matches the probe file", shellNote)
+	}
 
 	if r.FileMode != nil {
 		if err := execute.SetMode(t, probe, *r.FileMode); err != nil {

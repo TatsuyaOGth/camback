@@ -185,16 +185,18 @@ type runner struct {
 	remoteHash func(context.Context, transport.Path) (string, error) // nil when Verify=size
 }
 
-// mkdirAll creates d and its missing parents. With opt.DirMode it gives
-// those, and only those, that mode: they are created one at a time, and a
-// directory something else created in the meantime is left alone.
-func (r *runner) mkdirAll(d transport.Path) error {
-	if r.opt.DirMode == 0 {
-		return r.t.MkdirAll(d)
+func (r *runner) mkdirAll(d transport.Path) error { return MkdirAll(r.t, d, r.opt.DirMode) }
+
+// MkdirAll creates d and its missing parents. With a mode other than 0 it
+// gives those, and only those, that mode: they are created one at a time,
+// and a directory something else created in the meantime is left alone.
+func MkdirAll(t transport.Transport, d transport.Path, mode fs.FileMode) error {
+	if mode == 0 {
+		return t.MkdirAll(d)
 	}
 	var missing []transport.Path // deepest first
 	for q := d; ; q = q.Dir() {
-		_, err := r.t.Stat(q)
+		_, err := t.Stat(q)
 		if err == nil {
 			break
 		}
@@ -208,15 +210,15 @@ func (r *runner) mkdirAll(d transport.Path) error {
 	}
 	for i := len(missing) - 1; i >= 0; i-- {
 		q := missing[i]
-		if err := r.t.Mkdir(q); err != nil {
+		if err := t.Mkdir(q); err != nil {
 			// SFTP servers report an existing directory as a generic
 			// failure, so look.
-			if fi, serr := r.t.Stat(q); serr == nil && fi.IsDir {
+			if fi, serr := t.Stat(q); serr == nil && fi.IsDir {
 				continue
 			}
 			return err
 		}
-		if err := r.setMode(q, r.opt.DirMode); err != nil {
+		if err := SetMode(t, q, mode); err != nil {
 			return err
 		}
 	}

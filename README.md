@@ -58,6 +58,7 @@ camback doctor --write-test  # 各カメラの dest にプローブファイル�
 - remote ごとの接続：名前解決、TCP 接続、ホスト鍵、使われた認証方法（ssh-agent・鍵ファイル・パスワード）、SFTP
 - カメラごとの `dest`：あるかどうかと、NAS 上の `sha256sum` が SFTP と同じファイルを読んでいるか（`shell_path_map` が正しいか）。`--write-test` を付けない場合は、`dest` にあるファイルを1つダウンロードして照合します
 - `--write-test` を付けた場合だけ：`dest` に書き込めるか、`file_mode` / `dir_mode` が反映されるか（`dest` がまだなければ、その上にある既存のフォルダで確かめます）
+- remote ごとの `log_dir`（設定した場合）：あるかどうかと、`--write-test` を付けた場合は書き込めるか
 - 挿さっているメモリーカード
 
 `run` と同じく、初めて接続する NAS ではホスト鍵を表示し、確認してから `~/.ssh/known_hosts` に追加します。問題（`FAIL`）が1つでもあれば終了コードは `1`、警告だけなら `0` です。
@@ -99,7 +100,22 @@ Ctrl-C を1回押すと、処理の切れ目で安全に止まります（転送
 
 > **注意：** `sample` では、フォルダの途中に別のカメラの写真が混ざっていても気づかずに転送します。1枚のカードを複数のカメラで使い回さない場合にだけ使ってください。既定は `all`（すべてのファイルを確かめる）です。
 
+### ログ
+
 ログ（JSON Lines 形式、実行1回につき1ファイル）の保存先：`~/Library/Logs/camback`（macOS）、`%LocalAppData%\camback\logs`（Windows）、`~/.local/state/camback`（Linux）。
+
+複数の PC で使う場合は、`[remote.<名前>]` に `log_dir` を書くと、ログを NAS にも保存します。どの PC の実行でも同じ場所に集まります。
+
+```toml
+[remote.nas]
+# ...
+log_dir = "/home/camback/logs"
+```
+
+- 保存先は `<log_dir>/<年>/camback-<日時>-<PC 名>-<乱数>.jsonl` です（例：`/home/camback/logs/2026/camback-20261130-153012-MacBook-Air-a1b2c3.jsonl`）。ログの最初の記録（`"msg":"start"`）にも PC 名（`hostname`）、OS、camback のバージョンが入ります。
+- 実行の最後に、転送と同じ接続でアップロードします。失敗・中断した実行のログも送ります。写真と同じく一時ファイル名で書いてから名前を変えるので、途中までのログが正式な名前で残ることはありません。
+- `file_mode` / `dir_mode` を設定していれば、ログとそのフォルダにも使います。
+- NAS に保存できなくても実行は失敗にせず、警告を表示します。ログは PC には必ず残ります。
 
 ### SSH のパスワード入力をなくす
 
@@ -219,6 +235,8 @@ camback doctor --write-test  # writes and removes a probe file in each camera's 
 - with `--write-test` only: whether camback can write in `dest`, and whether
   `file_mode` / `dir_mode` are applied (in the nearest existing folder above
   `dest` if `dest` does not exist yet)
+- each remote's `log_dir`, if set: whether it exists, and with
+  `--write-test`, whether camback can write there
 - the memory cards that are inserted
 
 As with `run`, an unknown NAS shows its host key and is added to
@@ -289,9 +307,31 @@ the cache).
 > go unnoticed and are transferred. Use it only if you never share a card
 > between cameras. The default is `all` (every file is checked).
 
+### Logs
+
 Logs (JSON Lines, one file per run) are written to `~/Library/Logs/camback`
 (macOS), `%LocalAppData%\camback\logs` (Windows) or `~/.local/state/camback`
 (Linux).
+
+If you use camback on several PCs, set `log_dir` under `[remote.<name>]` to
+save the logs on the NAS too, so the runs of every PC are in one place:
+
+```toml
+[remote.nas]
+# ...
+log_dir = "/home/camback/logs"
+```
+
+- Each log is saved as `<log_dir>/<year>/camback-<time>-<PC name>-<id>.jsonl`,
+  e.g. `/home/camback/logs/2026/camback-20261130-153012-MacBook-Air-a1b2c3.jsonl`.
+  The first record (`"msg":"start"`) also has the PC name (`hostname`), the
+  OS and the camback version.
+- It is uploaded at the end of the run over the same connection, also when
+  the run failed or was interrupted. Like photos, it is written under a
+  temporary name and then renamed, so a partial log never gets the final name.
+- `file_mode` / `dir_mode`, if set, apply to the log and its folders.
+- If the log cannot be saved on the NAS, the run does not fail; camback
+  warns, and the log is always kept on the PC.
 
 ### SSH without typing a password
 
