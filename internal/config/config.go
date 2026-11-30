@@ -71,6 +71,9 @@ type Remote struct {
 	// server; a pointer, so that an explicit 0 is an error, not "unset".
 	FileMode *fs.FileMode `toml:"file_mode"`
 	DirMode  *fs.FileMode `toml:"dir_mode"`
+	// LogDir, if set, is an absolute SFTP path where each run's log is
+	// copied too, so that the logs of every PC are in one place.
+	LogDir string `toml:"log_dir"`
 }
 
 // Defaults holds settings shared by every camera.
@@ -221,6 +224,9 @@ func (c *Config) applyDefaults() {
 		if r.Port == 0 {
 			r.Port = 22
 		}
+		if strings.HasPrefix(r.LogDir, "/") {
+			r.LogDir = path.Clean(r.LogDir)
+		}
 		c.Remotes[name] = r
 	}
 	for i := range c.Cameras {
@@ -281,6 +287,9 @@ func (c *Config) Validate() error {
 			if !strings.HasPrefix(k, "/") || !strings.HasPrefix(v, "/") {
 				add("remote.%s.shell_path_map: %q = %q: both sides must be absolute paths starting with /", name, k, v)
 			}
+		}
+		if r.LogDir != "" && !strings.HasPrefix(r.LogDir, "/") {
+			add("remote.%s.log_dir: %q must be an absolute SFTP path starting with /", name, r.LogDir)
 		}
 		checkMode := func(key string, m *fs.FileMode, owner fs.FileMode, ownerName string) {
 			switch {

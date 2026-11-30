@@ -443,3 +443,48 @@ wait:
 	}
 	e.noLeftovers()
 }
+
+// Each run's log is copied to log_dir, the same way photos are saved.
+func TestLogDir(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	logDir := "/photo/" + e.dest + "-logs"
+	t.Cleanup(func() { os.RemoveAll(filepath.Join(server.photoDir, e.dest+"-logs")) })
+	cfg, err := os.ReadFile(e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := fmt.Sprintf("log_dir = %q\nfile_mode = 0o640\ndir_mode = 0o750\n", logDir)
+	os.WriteFile(e.cfg, []byte(strings.Replace(string(cfg), "[[camera]]", extra+"\n[[camera]]", 1)), 0o644)
+
+	code, out := e.run("--yes")
+	if code != 0 || !strings.Contains(out, "Log on the NAS: "+logDir+"/") {
+		t.Fatalf("code %d", code)
+	}
+	local, _ := filepath.Glob(filepath.Join(e.home, ".local", "state", "camback", "*.jsonl"))
+	if len(local) != 1 {
+		t.Fatalf("local logs: %v", local)
+	}
+	yearDir := filepath.Join(server.photoDir, e.dest+"-logs", time.Now().Format("2006"))
+	nasLog := filepath.Join(yearDir, filepath.Base(local[0]))
+	want, _ := os.ReadFile(local[0])
+	got, err := os.ReadFile(nasLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("NAS log differs from the local one")
+	}
+	for p, m := range map[string]fs.FileMode{nasLog: 0o640, yearDir: 0o750, filepath.Dir(yearDir): 0o750} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != m {
+			t.Errorf("%s: mode %v, want %v", p, fi.Mode().Perm(), m)
+		}
+	}
+	entries, _ := os.ReadDir(yearDir)
+	if len(entries) != 1 {
+		t.Errorf("expected only the log in %s, got %v", yearDir, entries)
+	}
+}

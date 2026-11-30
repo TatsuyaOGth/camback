@@ -117,6 +117,7 @@ func TestParseErrors(t *testing.T) {
 		{"zero file mode", `port = 2222`, "port = 2222\nfile_mode = 0", "remote.nas.file_mode: 0o000 must give the owner read and write"},
 		{"read-only file mode", `port = 2222`, "port = 2222\nfile_mode = 0o444", "remote.nas.file_mode: 0o444 must give the owner read and write (0o600)"},
 		{"dir mode without search", `port = 2222`, "port = 2222\ndir_mode = 0o644", "remote.nas.dir_mode: 0o644 must give the owner read, write and search (0o700)"},
+		{"relative log_dir", `port = 2222`, "port = 2222\nlog_dir = \"camback/logs\"", `remote.nas.log_dir: "camback/logs" must be an absolute SFTP path starting with /`},
 		{"string file mode", `port = 2222`, "port = 2222\nfile_mode = \"0644\"", "FileMode"}, // go-toml names the Go field
 	}
 	for _, tc := range cases {
@@ -193,6 +194,23 @@ func TestExpandHome(t *testing.T) {
 }
 
 // The shipped example must always be a valid config.
+func TestLogDir(t *testing.T) {
+	cfg, err := Parse([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := cfg.Remotes["nas"].LogDir; d != "" {
+		t.Errorf("log_dir = %q without being configured", d)
+	}
+	cfg, err = Parse([]byte(strings.Replace(valid, "port = 2222\n", "port = 2222\nlog_dir = \"/home/camback//logs/\"\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := cfg.Remotes["nas"].LogDir; d != "/home/camback/logs" {
+		t.Errorf("log_dir not cleaned: %q", d)
+	}
+}
+
 func TestExampleConfig(t *testing.T) {
 	if _, err := Load(filepath.Join("..", "..", "config.example.toml")); err != nil {
 		t.Fatal(err)

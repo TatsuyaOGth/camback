@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -226,15 +228,16 @@ func (a *app) run(ctx context.Context, o *runOpts) error {
 		}
 	}
 
-	logger, logPath, closeLog, err := applog.Open()
+	lg, err := applog.Open()
 	if err != nil {
 		return fmt.Errorf("open log: %w", err)
 	}
-	defer closeLog()
+	defer lg.Close()
+	logger := lg.Logger
 	newN, newB := p.Count(plan.New)
 	renN, renB := p.Count(plan.Rename)
 	sameN, _ := p.Count(plan.Same)
-	logger.Info("start", "source", root, "volume", label, "camera", cam.ID, "method", string(res.Method),
+	logger.Info("start", "hostname", lg.Host, "os", runtime.GOOS, "version", Version, "source", root, "volume", label, "camera", cam.ID, "method", string(res.Method),
 		"remote", fmt.Sprintf("%s@%s:%d", remote.User, remote.Host, remote.Port), "dest", cam.Dest,
 		"new", newN, "new_bytes", newB, "rename", renN, "rename_bytes", renB, "same", sameN, "skip", len(skipped),
 		"on_conflict", onConflict, "verify", verify, "jobs", jobs,
@@ -245,7 +248,7 @@ func (a *app) run(ctx context.Context, o *runOpts) error {
 	if len(todo) == 0 {
 		// Only skipped files: the log still records that they are on the card only.
 		logger.Info("end", "files", 0, "bytes", 0, "ok", true)
-		fmt.Fprintf(out, "Nothing to transfer.\nLog: %s\n", logPath)
+		fmt.Fprintf(out, "Nothing to transfer.\n%s\n", a.saveLog(lg, t, remote))
 		warnSkipped(a.stderr, skipped)
 		return a.maybeEject(root, detected, o.eject)
 	}
@@ -274,7 +277,7 @@ func (a *app) run(ctx context.Context, o *runOpts) error {
 		if result != nil {
 			done = result.Files
 		}
-		fmt.Fprintf(a.stderr, "Transferred %d of %d files before stopping. Log: %s\n", done, len(todo), logPath)
+		fmt.Fprintf(a.stderr, "Transferred %d of %d files before stopping.\n%s\n", done, len(todo), a.saveLog(lg, t, remote))
 		switch {
 		case errors.Is(err, context.Canceled):
 			return &ExitError{Code: ExitCanceled, Err: errors.New("interrupted")}
@@ -283,10 +286,49 @@ func (a *app) run(ctx context.Context, o *runOpts) error {
 		}
 		return err
 	}
-	fmt.Fprintf(out, "Done: %s (%s), verified by %s.\nLog: %s\n",
-		plural(result.Files, "file"), humanBytes(result.Bytes), result.VerifyMethod, logPath)
+	fmt.Fprintf(out, "Done: %s (%s), verified by %s.\n%s\n",
+		plural(result.Files, "file"), humanBytes(result.Bytes), result.VerifyMethod, a.saveLog(lg, t, remote))
 	warnSkipped(a.stderr, skipped)
 	return a.maybeEject(root, detected, o.eject)
+}
+
+// logUploadTimeout bounds how long the end of a run waits for the NAS to
+// take the log, for when the connection died during the transfer. A copy
+// cut off by it can leave a temporary file in log_dir.
+var logUploadTimeout = 30 * time.Second
+
+// saveLog closes the log and copies it to the remote's log_dir, if set,
+// and returns the lines that say where the log is. A failed copy is only a
+// warning: the log is still on this PC.
+func (a *app) saveLog(lg *applog.Log, t transport.Transport, r config.Remote) string {
+	if err := lg.Close(); err != nil {
+		fmt.Fprintln(a.stderr, "Warning: close log:", err)
+	}
+	lines := "Log: " + lg.Path
+	if r.LogDir == "" {
+		return lines
+	}
+	var fileMode, dirMode fs.FileMode // 0: left to the server
+	if r.FileMode != nil {
+		fileMode = *r.FileMode
+	}
+	if r.DirMode != nil {
+		dirMode = *r.DirMode
+	}
+	dest := lg.RemotePath(r.LogDir)
+	done := make(chan error, 1)
+	go func() { done <- applog.Upload(t, lg.Path, dest, fileMode, dirMode) }()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(logUploadTimeout):
+		err = fmt.Errorf("the NAS did not answer within %v", logUploadTimeout)
+	}
+	if err != nil {
+		fmt.Fprintf(a.stderr, "Warning: the log was not copied to the NAS (log_dir): %v\n", err)
+		return lines
+	}
+	return lines + "\nLog on the NAS: " + dest.String()
 }
 
 // pickSource returns the card root, its volume label, and whether it was

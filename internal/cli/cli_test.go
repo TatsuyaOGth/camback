@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -338,5 +339,128 @@ func TestInspectEmptyCard(t *testing.T) {
 	s := out.String()
 	if code != ExitOK || !strings.Contains(s, "1 other file") || !strings.Contains(s, "no DCIM folder") {
 		t.Fatalf("code %d\n%s", code, s)
+	}
+}
+
+// localLogs returns the log files on this PC.
+func localLogs(t *testing.T) []string {
+	t.Helper()
+	logDir, err := applog.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs, _ := filepath.Glob(filepath.Join(logDir, "*.jsonl"))
+	return logs
+}
+
+// nasLogs returns the files under /logs on the NAS.
+func (e *env) nasLogs() []transport.Path {
+	var out []transport.Path
+	for _, p := range e.nas.Paths() {
+		if strings.HasPrefix(string(p), "/logs/") {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func TestRunLogDir(t *testing.T) {
+	e := newEnv(t)
+	os.WriteFile(e.cfg, []byte(strings.Replace(testConfig, `user = "me"`, "user = \"me\"\nlog_dir = \"/logs\"", 1)), 0o644)
+
+	if code, out := e.run("--dry-run"); code != ExitOK || len(e.nasLogs()) != 0 {
+		t.Fatalf("dry-run: code %d, logs %v\n%s", code, e.nasLogs(), out)
+	}
+
+	code, out := e.run("--yes")
+	if code != ExitOK {
+		t.Fatalf("run: code %d\n%s", code, out)
+	}
+	logs, nasLogs := localLogs(t), e.nasLogs()
+	if len(logs) != 1 || len(nasLogs) != 1 {
+		t.Fatalf("expected one log on the PC and one on the NAS, got %v and %v", logs, nasLogs)
+	}
+	year := time.Now().Format("2006")
+	if want := "/logs/" + year + "/" + filepath.Base(logs[0]); string(nasLogs[0]) != want {
+		t.Errorf("NAS log at %s, want %s", nasLogs[0], want)
+	}
+	if !strings.Contains(out, "Log: "+logs[0]+"\nLog on the NAS: "+string(nasLogs[0])) {
+		t.Errorf("output does not say where the logs are:\n%s", out)
+	}
+	local, _ := os.ReadFile(logs[0])
+	remote, _ := e.nas.Get(nasLogs[0])
+	if string(local) != string(remote) {
+		t.Errorf("NAS log differs from the local one:\n%s\n---\n%s", remote, local)
+	}
+	for _, want := range []string{`"msg":"start"`, `"hostname":"`, `"version":"`, `"msg":"end"`} {
+		if !strings.Contains(string(remote), want) {
+			t.Errorf("NAS log lacks %s:\n%s", want, remote)
+		}
+	}
+
+	// A run that fails still leaves its log on the NAS.
+	testutil.WriteJPEG(t, filepath.Join(e.card, "DCIM", "100RICOH", "R0002.JPG"), "RICOH IMAGING COMPANY, LTD.", "RICOH GR IIIx")
+	e.nas.CorruptWrites = true
+	code, out = e.run("--yes")
+	if code != ExitFailure || !strings.Contains(out, "Transferred 0 of 1 files before stopping.\nLog: ") || !strings.Contains(out, "Log on the NAS: ") {
+		t.Fatalf("failed run: code %d\n%s", code, out)
+	}
+	if n := len(e.nasLogs()); n != 2 {
+		t.Fatalf("expected two logs on the NAS, got %v", e.nasLogs())
+	}
+	var failed bool
+	for _, p := range e.nasLogs() {
+		data, _ := e.nas.Get(p)
+		failed = failed || strings.Contains(string(data), `"msg":"transfer failed"`)
+	}
+	if !failed {
+		t.Error("no NAS log records the failed transfer")
+	}
+}
+
+func TestRunLogDirFails(t *testing.T) {
+	e := newEnv(t)
+	os.WriteFile(e.cfg, []byte(strings.Replace(testConfig, `user = "me"`, "user = \"me\"\nlog_dir = \"/logs\"", 1)), 0o644)
+	e.nas.Put("/logs", []byte("a file in the way"), time.Now())
+
+	code, out := e.run("--yes")
+	if code != ExitOK || !strings.Contains(out, "Done: 2 files") {
+		t.Fatalf("a log that cannot be copied must not fail the run: code %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "Warning: the log was not copied to the NAS (log_dir): mkdir /logs/") || strings.Contains(out, "Log on the NAS") {
+		t.Errorf("no warning:\n%s", out)
+	}
+	if logs := localLogs(t); len(logs) != 1 {
+		t.Errorf("expected the log on the PC, got %v", logs)
+	}
+}
+
+// hangingLogs is a NAS that never answers when a log is written, like one
+// whose connection died during the transfer.
+type hangingLogs struct {
+	*fake.FS
+	release chan struct{}
+}
+
+func (h *hangingLogs) Create(p transport.Path) (io.WriteCloser, error) {
+	if strings.HasPrefix(string(p), "/logs/") {
+		<-h.release
+	}
+	return h.FS.Create(p)
+}
+
+func TestRunLogDirTimeout(t *testing.T) {
+	e := newEnv(t)
+	os.WriteFile(e.cfg, []byte(strings.Replace(testConfig, `user = "me"`, "user = \"me\"\nlog_dir = \"/logs\"", 1)), 0o644)
+	h := &hangingLogs{FS: e.nas, release: make(chan struct{})}
+	defer close(h.release)
+	dialFunc = func(context.Context, config.Remote, sftp.Prompter) (transport.Transport, error) { return h, nil }
+	old := logUploadTimeout
+	logUploadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { logUploadTimeout = old })
+
+	code, out := e.run("--yes")
+	if code != ExitOK || !strings.Contains(out, "the NAS did not answer within 50ms") {
+		t.Fatalf("code %d\n%s", code, out)
 	}
 }

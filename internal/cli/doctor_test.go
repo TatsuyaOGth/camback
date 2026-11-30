@@ -261,3 +261,43 @@ func TestDoctorInterrupted(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorLogDir(t *testing.T) {
+	e := newDoctorEnv(t)
+	os.WriteFile(e.cfg, []byte(strings.Replace(testConfig, `user = "me"`, "user = \"me\"\nlog_dir = \"/home/camback/logs\"\nfile_mode = 0o644", 1)), 0o644)
+	e.nas.MkdirAll("/photo/GR3x")
+	e.nas.MkdirAll("/home")
+
+	_, out := e.doctor()
+	wantLines(t, out,
+		"Logs (nas:/home/camback/logs)\n  WARN  log_dir: does not exist yet",
+		"fix: camback creates it on the first run; if logs were saved there before, check log_dir\n  SKIP  write access: not checked; use --write-test",
+	)
+
+	code, out := e.doctor("--write-test")
+	if code != ExitOK {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	// Not there yet: the probe goes into the nearest folder above it.
+	wantLines(t, out, "Logs (nas:/home/camback/logs)\n  WARN  log_dir: does not exist yet",
+		"OK    write access: can write in /home\n  OK    file_mode: 0o644 is applied\n")
+	if p := e.nas.Paths(); len(p) != 0 {
+		t.Errorf("probe files left behind: %v", p)
+	}
+
+	e.nas.MkdirAll("/home/camback/logs")
+	_, out = e.doctor("--write-test")
+	wantLines(t, out, "OK    log_dir: exists", "OK    write access: can write in /home/camback/logs")
+	// sha256sum is not used for logs.
+	if n := strings.Count(out, "sha256sum on the NAS"); n != 2 {
+		t.Errorf("sha256sum reported %d times, want once per camera:\n%s", n, out)
+	}
+
+	e.nas.Put("/home/camback/logs2", []byte("x"), time.Now())
+	os.WriteFile(e.cfg, []byte(strings.Replace(testConfig, `user = "me"`, "user = \"me\"\nlog_dir = \"/home/camback/logs2\"", 1)), 0o644)
+	code, out = e.doctor()
+	if code != ExitFailure {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	wantLines(t, out, "FAIL  log_dir: is a file, not a folder", "fix: change log_dir in the config")
+}

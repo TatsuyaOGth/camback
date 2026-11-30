@@ -29,6 +29,12 @@ shell_path_map = { "/photo" = "/volume1/photo", "/home" = "/volume1/homes/me" }
 # file_mode = 0o644
 # dir_mode = 0o755
 
+# Also save each run's log here (absolute SFTP path), so that the logs of
+# every PC are in one place: <log_dir>/<year>/camback-<time>-<PC>-<id>.jsonl.
+# The log stays on this PC too; if it cannot be copied, the run only warns.
+# file_mode / dir_mode above apply to it. Omit to keep logs on this PC only.
+# log_dir = "/home/camback/logs"
+
 [defaults]
 verify = "hash"   # "hash" (sha256sum on the NAS, or read-back) or "size"
 jobs = 4          # files transferred at the same time, 1-8 (--jobs overrides)
