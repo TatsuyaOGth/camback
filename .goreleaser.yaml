@@ -1,0 +1,57 @@
+# Builds the binaries of a release and publishes them to GitHub Releases
+# (.github/workflows/release.yml runs this when a v* tag is pushed).
+# To build everything into dist/ without publishing:
+#   goreleaser release --snapshot --clean
+version: 2
+
+builds:
+  - main: ./cmd/camback
+    binary: camback
+    env:
+      - CGO_ENABLED=0 # pure Go, one self-contained binary
+    targets: # keep in step with scripts/build.sh
+      - darwin_arm64
+      - darwin_amd64
+      - windows_amd64
+      - windows_arm64
+      - linux_amd64
+      - linux_arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/TatsuyaOGth/camback/internal/cli.Version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  # No version in the name, so that the README can link to
+  # releases/latest/download/<name>.
+  - name_template: >-
+      camback_{{ if eq .Os "darwin" }}macos{{ else }}{{ .Os }}{{ end }}_{{ .Arch }}
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - config.example.toml
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot-{{ .ShortCommit }}"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge (pull request|branch|remote-tracking branch) "
+
+release:
+  prerelease: auto # v1.0.0-rc1 and the like
+  footer: |
+    ---
+    実行ファイルは署名していません。初回に警告が出たときの開き方は [README](https://github.com/TatsuyaOGth/camback/blob/{{ .Tag }}/README.md#警告が出たとき) を参照してください。
+
+    The binaries are not signed. If your OS warns about them, see the [README](https://github.com/TatsuyaOGth/camback/blob/{{ .Tag }}/README.md#if-your-os-blocks-camback).

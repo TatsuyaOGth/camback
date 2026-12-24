@@ -1,0 +1,28 @@
+name: Release
+
+# Pushing a tag such as v0.3.0 publishes a GitHub Release (.goreleaser.yaml).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release and upload its files
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the release notes list the commits since the last tag
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false # build releases from scratch
+      - run: go test ./...
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
