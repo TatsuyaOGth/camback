@@ -1,4 +1,5 @@
-// Command camback backs up camera memory cards to a NAS over SFTP.
+// Command camback backs up camera memory cards to a NAS over
+// SFTP, or to a local or shared folder.
 package main
 
 import (

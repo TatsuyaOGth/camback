@@ -27,6 +27,7 @@ import (
 	"github.com/TatsuyaOGth/camback/internal/plan"
 	"github.com/TatsuyaOGth/camback/internal/source"
 	"github.com/TatsuyaOGth/camback/internal/transport"
+	"github.com/TatsuyaOGth/camback/internal/transport/local"
 	"github.com/TatsuyaOGth/camback/internal/transport/sftp"
 )
 
@@ -89,6 +90,59 @@ func (o *optInt) Type() string { return "int" }
 // dialFunc is replaced in tests.
 var dialFunc = func(ctx context.Context, r config.Remote, p sftp.Prompter) (transport.Transport, error) {
 	return sftp.Dial(ctx, r, p)
+}
+
+// connect opens the remote, whichever type it is.
+func (a *app) connect(ctx context.Context, r config.Remote) (transport.Transport, error) {
+	if !r.IsLocal() {
+		return dialFunc(ctx, r, a.prompt)
+	}
+	c, err := local.Open(r.Root)
+	if err != nil {
+		return nil, err // not a nil *Client inside a non-nil interface
+	}
+	return c, nil
+}
+
+// location says where p on r is, for the user.
+func location(r config.Remote, p transport.Path) string {
+	if r.IsLocal() {
+		return local.OSPath(r.Root, p)
+	}
+	return r.String() + " " + p.String()
+}
+
+// logPlace is what the messages about log_dir call the remote.
+func logPlace(r config.Remote) string {
+	if r.IsLocal() {
+		return "the destination"
+	}
+	return "the NAS"
+}
+
+// checkNotInSource refuses a local destination inside the source: each run
+// would back up the backup again.
+func checkNotInSource(r config.Remote, dest transport.Path, source string) error {
+	if !r.IsLocal() {
+		return nil
+	}
+	d := local.OSPath(r.Root, dest)
+	rel, err := filepath.Rel(realPath(source), realPath(d))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil // Rel fails for different drives
+	}
+	return fmt.Errorf("the destination %s is inside the source %s", d, source)
+}
+
+// realPath resolves the symbolic links in the part of p that exists.
+func realPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	if parent := filepath.Dir(p); parent != p {
+		return filepath.Join(realPath(parent), filepath.Base(p))
+	}
+	return p
 }
 
 func (a *app) run(ctx context.Context, o *runOpts) error {
@@ -171,9 +225,12 @@ func (a *app) run(ctx context.Context, o *runOpts) error {
 	cam := res.Camera
 	fmt.Fprintf(out, "Camera : %s  (%s)\n", cam.ID, describeCamera(res, scan, len(mediaFiles)))
 	remote := cfg.Remotes[cam.Remote]
-	fmt.Fprintf(out, "Dest   : %s@%s:%d %s\n", remote.User, remote.Host, remote.Port, cam.Dest)
+	fmt.Fprintf(out, "Dest   : %s\n", location(remote, transport.Path(cam.Dest)))
+	if err := checkNotInSource(remote, transport.Path(cam.Dest), root); err != nil {
+		return err
+	}
 
-	t, err := dialFunc(ctx, remote, a.prompt)
+	t, err := a.connect(ctx, remote)
 	if err != nil {
 		return err
 	}
@@ -242,7 +299,7 @@ func (a *app) run(ctx context.Context, o *runOpts) error {
 	renN, renB := p.Count(plan.Rename)
 	sameN, _ := p.Count(plan.Same)
 	logger.Info("start", "hostname", lg.Host, "os", runtime.GOOS, "version", Version, "source", root, "volume", label, "camera", cam.ID, "method", string(res.Method),
-		"remote", fmt.Sprintf("%s@%s:%d", remote.User, remote.Host, remote.Port), "dest", cam.Dest,
+		"remote", remote.String(), "dest", cam.Dest,
 		"new", newN, "new_bytes", newB, "rename", renN, "rename_bytes", renB, "same", sameN, "skip", len(skipped),
 		"on_conflict", onConflict, "verify", verify, "jobs", jobs,
 		"exif_check", exifCheck, "exif_checked", len(scan.Infos), "exif_cached", scan.Cached, "exif_skipped", scan.Skipped)
@@ -315,17 +372,21 @@ func (a *app) saveLog(ctx context.Context, lg *applog.Log, t transport.Transport
 	select {
 	case err = <-done:
 	case <-time.After(logUploadTimeout):
-		err = fmt.Errorf("the NAS did not answer within %v", logUploadTimeout)
+		err = fmt.Errorf("%s did not answer within %v", logPlace(r), logUploadTimeout)
 	}
 	if err != nil {
 		next := "the next run that connects will send it"
 		if qerr := queueLog(lg, name); qerr != nil {
 			next = fmt.Sprintf("it will not be sent later either: %v", qerr)
 		}
-		fmt.Fprintf(a.stderr, "Warning: the log was not copied to the NAS (log_dir): %v; %s\n", err, next)
+		fmt.Fprintf(a.stderr, "Warning: the log was not copied to %s (log_dir): %v; %s\n", logPlace(r), err, next)
 		return lines
 	}
-	lines += "\nLog on the NAS: " + dest.String()
+	if r.IsLocal() {
+		lines += "\nLog on the destination: " + local.OSPath(r.Root, dest)
+	} else {
+		lines += "\nLog on the NAS: " + dest.String()
+	}
 	if s := a.sendPendingLogs(ctx, t, name, r); s != "" {
 		lines += "\n" + s
 	}
@@ -396,12 +457,12 @@ func (a *app) sendPendingLogs(ctx context.Context, t transport.Transport, name s
 		if err == nil {
 			err = fmt.Errorf("stopped after %v", pendingLogsTimeout)
 		}
-		fmt.Fprintf(a.stderr, "Warning: %s of earlier runs not copied to the NAS (log_dir): %v; the next run that connects will try again\n", plural(left, "log"), err)
+		fmt.Fprintf(a.stderr, "Warning: %s of earlier runs not copied to %s (log_dir): %v; the next run that connects will try again\n", plural(left, "log"), logPlace(r), err)
 	}
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Sent %s of earlier runs to the NAS.", plural(n, "log"))
+	return fmt.Sprintf("Sent %s of earlier runs to %s.", plural(n, "log"), logPlace(r))
 }
 
 // modes returns the permissions for what camback creates on r; 0 leaves

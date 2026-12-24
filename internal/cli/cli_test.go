@@ -560,3 +560,64 @@ func TestRunPendingLogsTimeout(t *testing.T) {
 		t.Errorf("%d logs queued, want 1", n)
 	}
 }
+
+// useLocalRemote points the config at a folder of this PC.
+func (e *env) useLocalRemote(root string) {
+	cfg := strings.Replace(testConfig, "host = \"nas.test\"\nuser = \"me\"", "type = \"local\"\nlog_dir = \"/logs\"\nroot = '"+root+"'", 1)
+	os.WriteFile(e.cfg, []byte(cfg), 0o644)
+	dialFunc = func(context.Context, config.Remote, sftp.Prompter) (transport.Transport, error) {
+		e.t.Error("a local remote must not use SFTP")
+		return e.nas, nil
+	}
+}
+
+func TestRunLocalRemote(t *testing.T) {
+	e := newEnv(t)
+	root := t.TempDir()
+	share := filepath.Join(root, "share")
+	e.useLocalRemote(share)
+
+	// Not mounted: stop, and do not create the folder.
+	if code, out := e.run("--yes"); code != ExitFailure || !strings.Contains(out, "mounted?") {
+		t.Fatalf("not mounted: code %d\n%s", code, out)
+	}
+	if _, err := os.Stat(share); !os.IsNotExist(err) {
+		t.Fatal("the missing root was created")
+	}
+
+	os.Mkdir(share, 0o755)
+	code, out := e.run("--yes")
+	t.Log("\n" + out)
+	photos := filepath.Join(share, "photo", "GR3x")
+	if code != ExitOK || !strings.Contains(out, "Done: 2 files") || !strings.Contains(out, "verified by read-back") ||
+		!strings.Contains(out, "Dest   : "+photos+"\n") || !strings.Contains(out, "Log on the destination: "+filepath.Join(share, "logs")) {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	if strings.Contains(out, "Warning") {
+		t.Errorf("unexpected warning:\n%s", out)
+	}
+	dng := filepath.Join(photos, "DCIM", "100RICOH", "R0001.DNG")
+	if data, err := os.ReadFile(dng); string(data) != "raw without exif" {
+		t.Errorf("DNG = %q, %v", data, err)
+	}
+	if code, out := e.run("--yes"); code != ExitOK || !strings.Contains(out, "Nothing to transfer") {
+		t.Fatalf("rerun: code %d\n%s", code, out)
+	}
+
+	os.WriteFile(dng, []byte("a different photo"), 0o644)
+	if code, out := e.run("--yes"); code != ExitConflict {
+		t.Fatalf("conflict: code %d\n%s", code, out)
+	}
+}
+
+func TestRunLocalRemoteInSource(t *testing.T) {
+	e := newEnv(t)
+	e.useLocalRemote(e.card)
+	code, out := e.run("--yes")
+	if code != ExitFailure || !strings.Contains(out, "is inside the source") {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(e.card, "photo")); !os.IsNotExist(err) {
+		t.Error("something was written to the card")
+	}
+}

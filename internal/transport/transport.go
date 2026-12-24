@@ -42,8 +42,8 @@ type FileInfo struct {
 // files itself; callers then read the file back instead.
 var ErrUnsupported = errors.ErrUnsupported
 
-// Transport is implemented by the SFTP client and by the in-memory fake
-// used in tests. Missing files are reported with errors that satisfy
+// Transport is implemented by the SFTP client, by a folder of this PC and by
+// the in-memory fake used in tests. Missing files are reported with errors that satisfy
 // errors.Is(err, fs.ErrNotExist).
 type Transport interface {
 	Stat(p Path) (FileInfo, error)

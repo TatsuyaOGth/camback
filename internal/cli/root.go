@@ -68,9 +68,10 @@ func (a *app) rootCmd() *cobra.Command {
 	ro := &runOpts{}
 	root := &cobra.Command{
 		Use:   "camback",
-		Short: "Back up memory cards to a NAS over SFTP",
+		Short: "Back up memory cards to a NAS or another folder",
 		Long: `camback copies everything on a camera's memory card to the camera's folder
-on a NAS, keeping the card's directory structure. It never overwrites files:
+on a NAS (over SFTP) or in a local or shared folder, keeping the card's
+directory structure. It never overwrites files:
 a changed photo or video aborts the run, any other changed file is saved
 next to the old one with a timestamp.
 
