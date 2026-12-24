@@ -2,6 +2,7 @@ package applog
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -193,5 +194,53 @@ func TestOutbox(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(box.Dir); len(left) != 0 {
 		t.Errorf("entries left in the outbox: %v", left)
+	}
+}
+
+// rivalNAS lets another upload of the same log start, and fail, right before
+// the first one is renamed.
+type rivalNAS struct {
+	*fake.FS
+	rival func()
+}
+
+func (r *rivalNAS) Rename(from, to transport.Path) error {
+	r.rival()
+	return r.FS.Rename(from, to)
+}
+
+type brokenWrites struct{ *fake.FS }
+
+type brokenWriter struct{ io.WriteCloser }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("connection lost") }
+
+func (b brokenWrites) Create(p transport.Path) (io.WriteCloser, error) {
+	w, err := b.FS.Create(p)
+	return brokenWriter{w}, err
+}
+
+// Two runs can send the same pending log at once: neither may touch the
+// other's temporary file.
+func TestUploadConcurrent(t *testing.T) {
+	lg := openTemp(t)
+	lg.Info("start")
+	lg.Close()
+	want, _ := os.ReadFile(lg.Path)
+	nas := fake.New()
+	dest := lg.RemotePath("/logs")
+	r := &rivalNAS{FS: nas, rival: func() {
+		if err := Upload(brokenWrites{nas}, lg.Path, dest, 0, 0); err == nil {
+			t.Error("the rival upload should fail")
+		}
+	}}
+	if err := Upload(r, lg.Path, dest, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := nas.Get(dest); string(got) != string(want) {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+	if p := nas.Paths(); len(p) != 1 {
+		t.Errorf("temporary file left behind: %v", p)
 	}
 }

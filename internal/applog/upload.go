@@ -1,6 +1,8 @@
 package applog
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +31,11 @@ func Upload(t transport.Transport, local string, dest transport.Path, fileMode, 
 	if err := execute.MkdirAll(t, dest.Dir(), dirMode); err != nil {
 		return fmt.Errorf("mkdir %s: %w", dest.Dir(), err)
 	}
-	tmp := dest.Dir().Join("." + dest.Base() + execute.TempSuffix)
+	// A name of its own for each attempt: two runs can send the same unsent
+	// log at once, and must not write to one temporary file.
+	b := make([]byte, 4)
+	rand.Read(b)
+	tmp := dest.Dir().Join("." + dest.Base() + "-" + hex.EncodeToString(b) + execute.TempSuffix)
 	w, err := t.Create(tmp)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", tmp, err)
