@@ -464,3 +464,99 @@ func TestRunLogDirTimeout(t *testing.T) {
 		t.Fatalf("code %d\n%s", code, out)
 	}
 }
+
+// logDirConfig is testConfig with log_dir set.
+func logDirConfig(dir string) []byte {
+	return []byte(strings.Replace(testConfig, `user = "me"`, "user = \"me\"\nlog_dir = \""+dir+"\"", 1))
+}
+
+// queuedLogs counts the unsent logs of remote "nas".
+func queuedLogs(t *testing.T) int {
+	t.Helper()
+	dir, err := applog.OutboxDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := applog.Outbox{Dir: dir}.List("nas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(p)
+}
+
+func TestRunSendsPendingLogs(t *testing.T) {
+	e := newEnv(t)
+	os.WriteFile(e.cfg, logDirConfig("/logs"), 0o644)
+	e.nas.Put("/logs", []byte("a file in the way"), time.Now())
+	if code, out := e.run("--yes"); code != ExitOK || !strings.Contains(out, "the next run that connects will send it") {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	if n := queuedLogs(t); n != 1 {
+		t.Fatalf("%d logs queued, want 1", n)
+	}
+
+	// Still in the way: the log stays queued, and the run does not fail.
+	code, out := e.run("--yes")
+	if code != ExitOK || !strings.Contains(out, "Warning: 1 log of earlier runs not copied to the NAS") || queuedLogs(t) != 1 {
+		t.Fatalf("code %d, %d queued\n%s", code, queuedLogs(t), out)
+	}
+
+	e.nas.Remove("/logs")
+	// --dry-run writes nothing to the NAS.
+	if code, out := e.run("--dry-run"); code != ExitOK || len(e.nasLogs()) != 0 || queuedLogs(t) != 1 {
+		t.Fatalf("dry-run: code %d, logs %v\n%s", code, e.nasLogs(), out)
+	}
+	// Sent even when there is nothing to transfer, and so no new log.
+	code, out = e.run("--yes")
+	if code != ExitOK || !strings.Contains(out, "Nothing to transfer") || !strings.Contains(out, "Sent 1 log of earlier runs to the NAS.") {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	if len(e.nasLogs()) != 1 || queuedLogs(t) != 0 {
+		t.Fatalf("logs on the NAS %v, %d queued", e.nasLogs(), queuedLogs(t))
+	}
+	if _, out := e.run("--yes"); strings.Contains(out, "earlier runs") {
+		t.Errorf("sent twice:\n%s", out)
+	}
+}
+
+func TestRunSendsPendingLogsAfterTransfer(t *testing.T) {
+	e := newEnv(t)
+	os.WriteFile(e.cfg, logDirConfig("/logs"), 0o644)
+	e.nas.Put("/logs", []byte("a file in the way"), time.Now())
+	e.run("--yes")
+
+	// log_dir changed in the meantime: the old log goes to the new place.
+	os.WriteFile(e.cfg, logDirConfig("/logs/new"), 0o644)
+	e.nas.Remove("/logs")
+	testutil.WriteJPEG(t, filepath.Join(e.card, "DCIM", "100RICOH", "R0002.JPG"), "RICOH IMAGING COMPANY, LTD.", "RICOH GR IIIx")
+	code, out := e.run("--yes")
+	if code != ExitOK || !strings.Contains(out, "Log on the NAS: ") || !strings.Contains(out, "Sent 1 log of earlier runs") {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	logs := e.nasLogs()
+	if len(logs) != 2 || !strings.HasPrefix(string(logs[0]), "/logs/new/") || !strings.HasPrefix(string(logs[1]), "/logs/new/") {
+		t.Errorf("logs on the NAS: %v", logs)
+	}
+}
+
+func TestRunPendingLogsTimeout(t *testing.T) {
+	e := newEnv(t)
+	os.WriteFile(e.cfg, logDirConfig("/logs"), 0o644)
+	e.nas.Put("/logs", []byte("a file in the way"), time.Now())
+	e.run("--yes")
+	e.nas.Remove("/logs")
+
+	h := &hangingLogs{FS: e.nas, release: make(chan struct{})}
+	defer close(h.release)
+	dialFunc = func(context.Context, config.Remote, sftp.Prompter) (transport.Transport, error) { return h, nil }
+	old := pendingLogsTimeout
+	pendingLogsTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { pendingLogsTimeout = old })
+	code, out := e.run("--yes")
+	if code != ExitOK || !strings.Contains(out, "1 log of earlier runs not copied to the NAS (log_dir): stopped after 50ms") {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	if n := queuedLogs(t); n != 1 {
+		t.Errorf("%d logs queued, want 1", n)
+	}
+}

@@ -58,7 +58,7 @@ camback doctor --write-test  # 各カメラの dest にプローブファイル�
 - remote ごとの接続：名前解決、TCP 接続、ホスト鍵、使われた認証方法（ssh-agent・鍵ファイル・パスワード）、SFTP
 - カメラごとの `dest`：あるかどうかと、NAS 上の `sha256sum` が SFTP と同じファイルを読んでいるか（`shell_path_map` が正しいか）。`--write-test` を付けない場合は、`dest` にあるファイルを1つダウンロードして照合します
 - `--write-test` を付けた場合だけ：`dest` に書き込めるか、`file_mode` / `dir_mode` が反映されるか（`dest` がまだなければ、その上にある既存のフォルダで確かめます）
-- remote ごとの `log_dir`（設定した場合）：あるかどうかと、`--write-test` を付けた場合は書き込めるか
+- remote ごとの `log_dir`（設定した場合）：あるかどうかと、`--write-test` を付けた場合は書き込めるか。まだ送っていないログの件数
 - 挿さっているメモリーカード
 
 `run` と同じく、初めて接続する NAS ではホスト鍵を表示し、確認してから `~/.ssh/known_hosts` に追加します。問題（`FAIL`）が1つでもあれば終了コードは `1`、警告だけなら `0` です。
@@ -116,6 +116,7 @@ log_dir = "/home/camback/logs"
 - 実行の最後に、転送と同じ接続でアップロードします。失敗・中断した実行のログも送ります。写真と同じく一時ファイル名で書いてから名前を変えるので、途中までのログが正式な名前で残ることはありません。
 - `file_mode` / `dir_mode` を設定していれば、ログとそのフォルダにも使います。
 - NAS に保存できなくても実行は失敗にせず、警告を表示します。ログは PC には必ず残ります。
+- 保存できなかったログは、次に同じ remote へ接続した実行の最後（転送するものがないときも）にまとめて送ります。かける時間は合計 30 秒までで、残りはその次に回します。`--dry-run` では送りません。`log_dir` を変えた場合は新しい場所に送ります。送っていないログの件数は `camback doctor` で確認できます。
 
 ### SSH のパスワード入力をなくす
 
@@ -236,7 +237,8 @@ camback doctor --write-test  # writes and removes a probe file in each camera's 
   `file_mode` / `dir_mode` are applied (in the nearest existing folder above
   `dest` if `dest` does not exist yet)
 - each remote's `log_dir`, if set: whether it exists, and with
-  `--write-test`, whether camback can write there
+  `--write-test`, whether camback can write there; and how many logs are
+  still waiting to be sent
 - the memory cards that are inserted
 
 As with `run`, an unknown NAS shows its host key and is added to
@@ -332,6 +334,11 @@ log_dir = "/home/camback/logs"
 - `file_mode` / `dir_mode`, if set, apply to the log and its folders.
 - If the log cannot be saved on the NAS, the run does not fail; camback
   warns, and the log is always kept on the PC.
+- Logs that could not be saved are sent at the end of the next run that
+  connects to the same remote, even if it has nothing to transfer. This takes
+  30 seconds at most; the rest waits for the run after. `--dry-run` sends
+  nothing. If `log_dir` changed, they go to the new place. `camback doctor`
+  shows how many are waiting.
 
 ### SSH without typing a password
 

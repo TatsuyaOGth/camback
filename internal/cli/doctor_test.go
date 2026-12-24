@@ -301,3 +301,19 @@ func TestDoctorLogDir(t *testing.T) {
 	}
 	wantLines(t, out, "FAIL  log_dir: is a file, not a folder", "fix: change log_dir in the config")
 }
+
+func TestDoctorPendingLogs(t *testing.T) {
+	e := newDoctorEnv(t)
+	os.WriteFile(e.cfg, logDirConfig("/logs"), 0o644)
+	e.nas.Put("/logs", []byte("a file in the way"), time.Now())
+	e.run("--yes")
+	e.nas.Remove("/logs")
+	e.nas.MkdirAll("/logs")
+
+	_, out := e.doctor()
+	wantLines(t, out, "WARN  unsent logs: 1 log of earlier runs not on the NAS yet", "fix: the next camback run that connects sends them")
+	e.run("--yes")
+	if _, out := e.doctor(); strings.Contains(out, "unsent logs") {
+		t.Errorf("still reported after sending:\n%s", out)
+	}
+}

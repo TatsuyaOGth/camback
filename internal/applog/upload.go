@@ -11,6 +11,9 @@ import (
 	"github.com/TatsuyaOGth/camback/internal/transport"
 )
 
+// ErrExists means the NAS already has a file with the log's name.
+var ErrExists = errors.New("already exists")
+
 // Upload copies the closed log file at local to dest on the NAS, the same
 // way files from the card are saved: under a temporary name first, then
 // renamed, so a partial log never carries the final name and no file is
@@ -57,7 +60,7 @@ func Upload(t transport.Transport, local string, dest transport.Path, fileMode, 
 	}
 	if err := t.Rename(tmp, dest); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%s already exists", dest)
+			return fmt.Errorf("%s %w", dest, ErrExists)
 		}
 		return fmt.Errorf("rename to %s: %w", dest, err)
 	}

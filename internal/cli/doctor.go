@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/TatsuyaOGth/camback/internal/applog"
 	"github.com/TatsuyaOGth/camback/internal/camera"
 	"github.com/TatsuyaOGth/camback/internal/config"
 	"github.com/TatsuyaOGth/camback/internal/execute"
@@ -350,6 +351,7 @@ func (d *doctor) dest(ctx context.Context, t transport.Transport, remoteName str
 // logDir checks the folder where the remote keeps the logs of every PC.
 func (d *doctor) logDir(t transport.Transport, remoteName string, r config.Remote, writeTest bool) {
 	d.section(fmt.Sprintf("Logs (%s:%s)", remoteName, r.LogDir))
+	d.pendingLogs(remoteName)
 	const what = "log_dir"
 	dir := transport.Path(r.LogDir)
 	fi, err := t.Stat(dir)
@@ -376,6 +378,23 @@ func (d *doctor) logDir(t transport.Transport, remoteName string, r config.Remot
 		return
 	}
 	d.writeTest(t, r, dir, false, "")
+}
+
+// pendingLogs reports the logs that earlier runs could not copy to log_dir.
+func (d *doctor) pendingLogs(remoteName string) {
+	const what = "unsent logs"
+	dir, err := applog.OutboxDir()
+	if err != nil {
+		return // nothing can have been queued
+	}
+	pending, err := applog.Outbox{Dir: dir}.List(remoteName)
+	switch {
+	case err != nil:
+		d.report(statusWarn, what, err.Error(), "")
+	case len(pending) > 0:
+		d.report(statusWarn, what, fmt.Sprintf("%s of earlier runs not on the NAS yet", plural(len(pending), "log")),
+			"the next camback run that connects sends them")
+	}
 }
 
 // remoteHashReadOnly compares sha256sum on the NAS with a download of a
