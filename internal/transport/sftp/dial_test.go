@@ -20,6 +20,7 @@ import (
 
 // scriptedPrompter answers Password prompts from a queue and records them.
 type scriptedPrompter struct {
+	saved    map[string]string // by account
 	answers  []string
 	prompts  []string
 	warnings []string
@@ -34,6 +35,8 @@ func (s *scriptedPrompter) Password(prompt string) (string, error) {
 	s.answers = s.answers[1:]
 	return a, nil
 }
+
+func (s *scriptedPrompter) SavedPassword(account string) string { return s.saved[account] }
 
 func (s *scriptedPrompter) Confirm(string) (bool, error) { return true, nil } // trust the test host key
 func (s *scriptedPrompter) Warn(msg string)              { s.warnings = append(s.warnings, msg) }
@@ -255,6 +258,136 @@ func TestTracePassword(t *testing.T) {
 	tr, err = traceTest(t, config.Remote{Host: "127.0.0.1", Port: port, User: "u"}, &scriptedPrompter{answers: []string{"pw"}})
 	if err != nil || tr.HostKeyAdded {
 		t.Errorf("second dial: added = %v, err = %v", tr.HostKeyAdded, err)
+	}
+}
+
+func TestDialSavedPassword(t *testing.T) {
+	isolateHome(t)
+	port := startServer(t, nil, "pw")
+	r := config.Remote{Host: "127.0.0.1", Port: port, User: "u"}
+	p := &scriptedPrompter{saved: map[string]string{r.String(): "pw"}}
+	tr, err := traceTest(t, r, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.prompts) != 0 || tr.Auth != "saved password" || tr.SavedRejected {
+		t.Errorf("prompts = %q, trace = %+v", p.prompts, tr)
+	}
+}
+
+// keyboardInteractive makes a server ask for the password only that way, in
+// one round, then send a round without questions, as PAM does.
+func keyboardInteractive(password string) func(*ssh.ServerConfig) {
+	return func(cfg *ssh.ServerConfig) {
+		cfg.PasswordCallback = nil
+		cfg.KeyboardInteractiveCallback = func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			a, err := ask("", "", []string{"Password: "}, []bool{false})
+			if err != nil {
+				return nil, err
+			}
+			if a[0] != password {
+				return nil, errors.New("wrong password")
+			}
+			_, err = ask("", "", nil, nil)
+			return nil, err
+		}
+	}
+}
+
+func TestDialSavedPasswordRejected(t *testing.T) {
+	for name, tweak := range map[string]func(*ssh.ServerConfig){
+		"password":             nil,
+		"keyboard-interactive": keyboardInteractive("new"),
+		"both": func(cfg *ssh.ServerConfig) {
+			pw := cfg.PasswordCallback
+			keyboardInteractive("new")(cfg)
+			cfg.PasswordCallback = pw
+		},
+		"disconnects at its limit": func(cfg *ssh.ServerConfig) { cfg.MaxAuthTries = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateHome(t)
+			port := startServerWith(t, nil, "new", tweak)
+			r := config.Remote{Host: "127.0.0.1", Port: port, User: "u"}
+			p := &scriptedPrompter{saved: map[string]string{r.String(): "old"}, answers: []string{"new"}}
+			tr, err := traceTest(t, r, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.prompts) != 1 || !strings.Contains(p.prompts[0], "did not accept the saved password") {
+				t.Errorf("prompts = %q", p.prompts)
+			}
+			if !tr.SavedRejected || !strings.HasPrefix(tr.Auth, "password") || tr.Failed != 0 {
+				t.Errorf("trace = %+v", tr)
+			}
+		})
+	}
+}
+
+func TestDialSavedPasswordKeyboardInteractive(t *testing.T) {
+	isolateHome(t)
+	port := startServerWith(t, nil, "", keyboardInteractive("pw"))
+	r := config.Remote{Host: "127.0.0.1", Port: port, User: "u"}
+	tr, err := traceTest(t, r, &scriptedPrompter{saved: map[string]string{r.String(): "pw"}})
+	if err != nil || tr.Auth != "saved password (keyboard-interactive)" {
+		t.Errorf("trace = %+v, err = %v", tr, err)
+	}
+}
+
+func TestDialSavedAndTypedPasswordRejected(t *testing.T) {
+	isolateHome(t)
+	port := startServer(t, nil, "new")
+	r := config.Remote{Host: "127.0.0.1", Port: port, User: "u"}
+
+	p := &scriptedPrompter{saved: map[string]string{r.String(): "old"}, answers: []string{"wrong", "new"}}
+	if err := dialTest(t, port, "", p); err == nil || len(p.prompts) != 1 {
+		t.Errorf("err = %v, prompts = %q; the password is asked only once", err, p.prompts)
+	}
+
+	// Nobody can type one (no terminal): the error says why it was needed.
+	p = &scriptedPrompter{saved: p.saved}
+	if err := dialTest(t, port, "", p); err == nil || !strings.Contains(err.Error(), "did not accept the saved password") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestSavedPasswordKeptWhenConnectionDrops(t *testing.T) {
+	isolateHome(t)
+	port := startDroppingServer(t)
+	r := config.Remote{Host: "127.0.0.1", Port: port, User: "u"}
+	tr, err := traceTest(t, r, &scriptedPrompter{saved: map[string]string{r.String(): "pw"}})
+	if err == nil || tr.SavedRejected {
+		t.Errorf("trace = %+v, err = %v", tr, err)
+	}
+}
+
+func TestAskPassword(t *testing.T) {
+	home := isolateHome(t)
+	keyPath, pub := encryptedKey(t, home, "s3cret")
+	port := startServer(t, pub, "pw")
+	r := config.Remote{Host: "127.0.0.1", Port: port, User: "u", IdentityFile: keyPath}
+
+	// Neither the key nor the saved password is used, though both would work.
+	p := &scriptedPrompter{saved: map[string]string{r.String(): "pw"}, answers: []string{"pw"}}
+	if pw, err := AskPassword(t.Context(), r, p); pw != "pw" || err != nil {
+		t.Errorf("got %q, %v", pw, err)
+	}
+	if len(p.prompts) != 1 || p.asked("password") != 1 {
+		t.Errorf("prompts = %q", p.prompts)
+	}
+
+	p = &scriptedPrompter{answers: []string{"wrong"}}
+	if pw, err := AskPassword(t.Context(), r, p); pw != "" || err == nil || !strings.Contains(err.Error(), "did not accept the password") {
+		t.Errorf("wrong password: got %q, %v", pw, err)
+	}
+
+	r.Port = startServerWith(t, pub, "", func(cfg *ssh.ServerConfig) { cfg.PasswordCallback = nil })
+	p = &scriptedPrompter{answers: []string{"pw"}}
+	if _, err := AskPassword(t.Context(), r, p); err == nil || !strings.Contains(err.Error(), "does not allow logging in with a password") {
+		t.Errorf("key-only server: %v", err)
+	}
+	if len(p.prompts) != 0 {
+		t.Errorf("asked %q, though the server takes no password", p.prompts)
 	}
 }
 

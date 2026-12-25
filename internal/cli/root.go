@@ -94,7 +94,7 @@ Running "camback" without a subcommand is the same as "camback run".`,
 	}
 	ro.register(run)
 
-	root.AddCommand(run, a.inspectCmd(), a.doctorCmd())
+	root.AddCommand(run, a.inspectCmd(), a.doctorCmd(), a.loginCmd(), a.logoutCmd())
 	return root
 }
 

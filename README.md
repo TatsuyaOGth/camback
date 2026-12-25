@@ -103,7 +103,7 @@ camback doctor --write-test  # 各カメラの dest にプローブファイル�
 
 - exiftool が見つかるか、そのバージョン
 - 設定ファイルの場所（`--config` / `CAMBACK_CONFIG` / 既定の場所のどれか）と、検証の結果
-- remote ごとの接続：名前解決、TCP 接続、ホスト鍵、使われた認証方法（ssh-agent・鍵ファイル・パスワード）、SFTP。`type = "local"` の場合は `root` のフォルダがあるか
+- remote ごとの接続：名前解決、TCP 接続、ホスト鍵、使われた認証方法（ssh-agent・鍵ファイル・保存したパスワード・入力したパスワード）、SFTP。`type = "local"` の場合は `root` のフォルダがあるか
 - カメラごとの `dest`：あるかどうかと、NAS 上の `sha256sum` が SFTP と同じファイルを読んでいるか（`shell_path_map` が正しいか）。`--write-test` を付けない場合は、`dest` にあるファイルを1つダウンロードして照合します
 - `--write-test` を付けた場合だけ：`dest` に書き込めるか、`file_mode` / `dir_mode` が反映されるか（`dest` がまだなければ、その上にある既存のフォルダで確かめます）
 - remote ごとの `log_dir`（設定した場合）：あるかどうかと、`--write-test` を付けた場合は書き込めるか。まだ送っていないログの件数
@@ -168,7 +168,9 @@ log_dir = "/home/camback/logs"
 
 ### SSH のパスワード入力をなくす
 
-camback は ssh-agent → `~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa` → パスワード（1回の実行につき1回だけ）の順で認証を試します。パスフレーズ付きの鍵は、NAS がその鍵を受け付ける場合にだけパスフレーズを聞きます（空のまま Enter で、その鍵を飛ばします）。鍵の設定方法：
+camback は ssh-agent → `~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa` → パスワード（`camback login` で保存したもの。なければ入力。入力は1回の実行につき1回だけ）の順で認証を試します。パスフレーズ付きの鍵は、NAS がその鍵を受け付ける場合にだけパスフレーズを聞きます（空のまま Enter で、その鍵を飛ばします）。
+
+入力をなくす方法は、鍵の設定（推奨）とパスワードの保存の2つです。鍵の設定方法：
 
 ```sh
 ssh-keygen -t ed25519
@@ -180,6 +182,20 @@ Synology では、権限が厳しく設定されていないと鍵によるロ�
 ```sh
 chmod 755 ~ && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys
 ```
+
+鍵を設定できない場合は、パスワードを OS の資格情報ストア（macOS のキーチェーン、Windows の資格情報マネージャー、Linux の Secret Service）に保存できます。
+
+```sh
+camback login nas     # [remote.nas] のパスワードを聞き、NAS にログインできることを確かめてから保存する
+camback logout nas    # 保存したパスワードを削除する
+```
+
+- SFTP の remote が1つだけなら、名前（`nas`）は省略できます。
+- `login` を実行したときだけ保存します。`camback` の実行中に入力したパスワードは保存しません。設定ファイルやログにも書きません。
+- 保存したパスワードを NAS が受け付けなければ、入力を求めます。NAS のパスワードを変えたら、もう一度 `camback login` を実行してください（上書きします）。
+- `user@host:port` ごとに保存します。設定ファイルでこれらを変えるときは、先に `camback logout` を実行してください（変えたあとは、OS の資格情報の管理画面で `camback` の項目を削除します）。
+- 保存したパスワードは、その PC に同じユーザーでログインして動くほかのプログラムからも読める場合があります。
+- Linux では、GNOME Keyring や KWallet などの Secret Service が必要です。
 
 初めて接続するときは NAS のホスト鍵のフィンガープリントを表示し、確認してから `~/.ssh/known_hosts` に追加します。ホスト鍵が変わっていた場合は、必ず中断します。`known_hosts` に camback が読めない行（対応していない鍵の種類など）があれば、その行を無視して警告を表示します（`@revoked` の行だけは、読めなければ中断します）。
 
@@ -358,7 +374,7 @@ camback doctor --write-test  # writes and removes a probe file in each camera's 
 - which config file is used (from `--config`, `CAMBACK_CONFIG` or the
   default location) and whether it is valid
 - the connection to each remote: name lookup, TCP connection, host key, how
-  the login worked (ssh-agent, key file or password), SFTP; for
+  the login worked (ssh-agent, key file, saved or typed password), SFTP; for
   `type = "local"`, whether the `root` folder exists
 - each camera's `dest`: whether it exists, and whether `sha256sum` on the NAS
   reads the same file as SFTP (that `shell_path_map` is right). Without
@@ -473,9 +489,12 @@ log_dir = "/home/camback/logs"
 ### SSH without typing a password
 
 camback tries ssh-agent, then `~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa`,
-then asks for the password once per run. The passphrase of an encrypted key is
-asked only when the NAS accepts that key (press Enter on an empty prompt to
-skip it). To set up a key:
+then the password: the one saved with `camback login`, or else it asks, once
+per run. The passphrase of an encrypted key is asked only when the NAS accepts
+that key (press Enter on an empty prompt to skip it).
+
+To stop typing it, set up a key (recommended) or save the password. To set up
+a key:
 
 ```sh
 ssh-keygen -t ed25519
@@ -487,6 +506,25 @@ On Synology, key login is ignored unless the permissions are strict:
 ```sh
 chmod 755 ~ && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys
 ```
+
+If you cannot use a key, save the password in the OS's credential store (the
+macOS Keychain, the Windows Credential Manager or the Linux Secret Service):
+
+```sh
+camback login nas     # asks for the password of [remote.nas], checks that it logs in, and saves it
+camback logout nas    # removes the saved password
+```
+
+- The name (`nas`) can be left out when there is only one SFTP remote.
+- Only `login` saves a password. One typed during a run is not saved, and it
+  is never written to the config or the logs.
+- If the NAS does not accept the saved password, camback asks for it. After
+  changing the password on the NAS, run `camback login` again to replace it.
+- It is saved per `user@host:port`. Run `camback logout` before changing any
+  of these in the config (afterwards, delete the `camback` entry in the OS's
+  own credential settings).
+- Other programs running as you on that PC may be able to read it.
+- On Linux this needs a Secret Service, such as GNOME Keyring or KWallet.
 
 The first connection shows the NAS host key fingerprint and asks before
 adding it to `~/.ssh/known_hosts`. A changed host key always aborts.

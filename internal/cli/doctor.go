@@ -298,10 +298,14 @@ func (d *doctor) connection(r config.Remote, tr *sftp.Trace, err error) {
 			"the NAS may be blocking this computer after failed logins (Synology: Control Panel > Security > Protection) or have too many connections open")
 		return
 	}
+	if tr.SavedRejected {
+		d.report(statusWarn, "saved password", "the NAS did not accept it",
+			"run camback login to save the current one, or camback logout to remove it")
+	}
 	switch {
 	case reached(sftp.StageAuth):
 		if tr.Auth == "password" || strings.HasPrefix(tr.Auth, "password ") {
-			d.report(statusOK, "login", tr.Auth+" (set up an SSH key to log in without it; see the README)", "")
+			d.report(statusOK, "login", tr.Auth+" (set up an SSH key, or save it with camback login, to log in without typing it; see the README)", "")
 		} else {
 			d.report(statusOK, "login", tr.Auth, "")
 		}

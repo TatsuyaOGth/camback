@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/TatsuyaOGth/camback/internal/config"
 )
 
 const passphraseAttempts = 3
@@ -20,6 +23,60 @@ type authState struct {
 	pw       string
 	pwErr    error
 	pwDone   bool
+
+	pwSaved       bool // pw is the one saved by "camback login"
+	savedRejected bool // the server did not accept the saved password
+	typedOnly     bool // log in with a typed password only (AskPassword)
+}
+
+func newAuthState() *authState {
+	return &authState{skipped: map[string]bool{}, unlocked: map[string]ssh.Signer{}}
+}
+
+// password returns the saved password, or asks for it when none is saved or
+// the server has rejected the saved one. It asks at most once.
+func (st *authState) password(p Prompter, r config.Remote) (string, error) {
+	if st.pwDone {
+		return st.pw, st.pwErr
+	}
+	st.pwDone = true
+	if !st.typedOnly && !st.savedRejected {
+		if st.pw = p.SavedPassword(r.String()); st.pw != "" {
+			st.pwSaved = true
+			return st.pw, nil
+		}
+	}
+	prompt := fmt.Sprintf("%s@%s's password: ", r.User, r.Host)
+	if st.savedRejected {
+		prompt = "The NAS did not accept the saved password (\"camback login\" replaces it).\n" + prompt
+	}
+	st.pw, st.pwErr = p.Password(prompt)
+	if st.pwErr != nil && st.savedRejected {
+		st.pwErr = fmt.Errorf("the NAS did not accept the saved password (\"camback login\" replaces it): %w", st.pwErr)
+	}
+	return st.pw, st.pwErr
+}
+
+// rejectSaved reports whether err means that the server did not accept the
+// saved password, and if so makes password ask from now on.
+func (st *authState) rejectSaved(err error) bool {
+	if !st.pwSaved || !loginRejected(err) {
+		return false
+	}
+	st.savedRejected = true
+	st.pw, st.pwDone, st.pwSaved = "", false, false
+	return true
+}
+
+// loginRejected reports whether the server refused every login, as opposed to
+// a connection that broke. x/crypto/ssh tells only by its message; OpenSSH
+// disconnects with "Too many authentication failures" at its limit.
+func loginRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unable to authenticate") || strings.Contains(msg, "too many authentication failures")
 }
 
 // keySkippedError aborts a handshake so Dial can reconnect without the key.

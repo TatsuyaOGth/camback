@@ -12,6 +12,8 @@
 host = "nas.local"
 port = 22
 user = "me"
+# Never write the password here: use an SSH key, or `camback login`, which
+# saves it in the OS's credential store.
 # identity_file = "~/.ssh/id_ed25519"   # optional; ~ is the current user's home on every OS
 
 # Synology (and other chrooted SFTP servers) show shared folders at "/",

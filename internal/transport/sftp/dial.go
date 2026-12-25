@@ -26,6 +26,9 @@ import (
 // Prompter asks the user for secrets and confirmations on the terminal.
 type Prompter interface {
 	Password(prompt string) (string, error)
+	// SavedPassword returns the password the user saved for account
+	// (user@host:port), or "".
+	SavedPassword(account string) string
 	Confirm(prompt string) (bool, error)
 	Warn(msg string)
 }
@@ -47,18 +50,41 @@ const dialTimeout = 15 * time.Second
 
 // Dial connects to the remote and opens an SFTP session.
 //
-// Authentication order: ssh-agent, key files, password (asked once, never
-// stored). Host keys are checked against ~/.ssh/known_hosts; an unknown host
-// is shown to the user and added on confirmation, a changed key aborts.
+// Authentication order: ssh-agent, key files, password (the one saved
+// by "camback login"; asked once when none is saved or the server rejects
+// it). Host keys are checked against ~/.ssh/known_hosts; an unknown host is
+// shown to the user and added on confirmation, a changed key aborts.
 // Lines of known_hosts that cannot be parsed are skipped with a warning.
 func Dial(ctx context.Context, r config.Remote, p Prompter) (*Client, error) {
 	return dial(ctx, r, p, nil)
 }
 
+// AskPassword asks for the password of r, logs in with it to check it, and
+// returns it. Keys and the saved password are not used.
+func AskPassword(ctx context.Context, r config.Remote, p Prompter) (string, error) {
+	st := newAuthState()
+	st.typedOnly = true
+	c, err := dialWith(ctx, r, p, st, nil)
+	switch {
+	case err == nil:
+		c.Close()
+		return st.pw, nil
+	case !loginRejected(err):
+		return "", err
+	case !st.pwDone:
+		return "", fmt.Errorf("the NAS does not allow logging in with a password: %w", err)
+	default:
+		return "", fmt.Errorf("the NAS did not accept the password: %w", err)
+	}
+}
+
 func dial(ctx context.Context, r config.Remote, p Prompter, tr *Trace) (*Client, error) {
+	return dialWith(ctx, r, p, newAuthState(), tr)
+}
+
+func dialWith(ctx context.Context, r config.Remote, p Prompter, st *authState, tr *Trace) (*Client, error) {
 	addr := net.JoinHostPort(r.Host, strconv.Itoa(r.Port))
 	p = &onceWarner{Prompter: p, seen: map[string]bool{}}
-	st := &authState{skipped: map[string]bool{}, unlocked: map[string]ssh.Signer{}}
 	for {
 		c, err := dialOnce(ctx, r, p, addr, st, tr)
 		// Skipping a key the server accepted aborts the handshake (x/crypto
@@ -67,6 +93,12 @@ func dial(ctx context.Context, r config.Remote, p Prompter, tr *Trace) (*Client,
 		var skip *keySkippedError
 		if errors.As(err, &skip) && !st.skipped[skip.path] {
 			st.skipped[skip.path] = true
+			continue
+		}
+		// x/crypto tries each method only once per connection, so connect
+		// again to try another password.
+		if st.rejectSaved(err) {
+			tr.savedRejected()
 			continue
 		}
 		return c, err
@@ -131,6 +163,9 @@ func dialOnce(ctx context.Context, r config.Remote, p Prompter, addr string, st 
 // only once, so all keys (agent + files) go into a single PublicKeys method.
 func authMethods(r config.Remote, p Prompter, st *authState, tr *Trace) ([]ssh.AuthMethod, func(), error) {
 	closeAgent := func() {}
+	if st.typedOnly {
+		return passwordMethods(r, p, st, tr), closeAgent, nil
+	}
 	var signers []ssh.Signer
 	inAgent := map[string]bool{}
 
@@ -197,26 +232,32 @@ func authMethods(r config.Remote, p Prompter, st *authState, tr *Trace) ([]ssh.A
 	if len(signers) > 0 {
 		methods = append(methods, ssh.PublicKeys(signers...))
 	}
-	// Ask for the password at most once, shared by "password" and
-	// "keyboard-interactive" (servers differ in which one they offer) and by
-	// reconnects.
-	getPw := func() (string, error) {
-		if !st.pwDone {
-			st.pw, st.pwErr = p.Password(fmt.Sprintf("%s@%s's password: ", r.User, r.Host))
-			st.pwDone = true
+	return append(methods, passwordMethods(r, p, st, tr)...), closeAgent, nil
+}
+
+func passwordMethods(r config.Remote, p Prompter, st *authState, tr *Trace) []ssh.AuthMethod {
+	// The password is shared by "password" and "keyboard-interactive"
+	// (servers differ in which one they offer) and by reconnects.
+	note := func(method string) {
+		if st.pwSaved {
+			method = "saved " + method
 		}
-		return st.pw, st.pwErr
+		tr.method(method)
 	}
-	methods = append(methods,
+	getPw := func(method string) (string, error) {
+		defer note(method) // once it is known whether the password is a saved one
+		return st.password(p, r)
+	}
+	return []ssh.AuthMethod{
 		ssh.PasswordCallback(func() (string, error) {
-			tr.method("password")
-			return getPw()
+			return getPw("password")
 		}),
 		ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
-			tr.method("password (keyboard-interactive)")
+			const method = "password (keyboard-interactive)"
+			note(method) // even if the server asks nothing
 			answers := make([]string, len(questions))
 			for i := range questions {
-				a, err := getPw()
+				a, err := getPw(method)
 				if err != nil {
 					return nil, err
 				}
@@ -224,8 +265,7 @@ func authMethods(r config.Remote, p Prompter, st *authState, tr *Trace) ([]ssh.A
 			}
 			return answers, nil
 		}),
-	)
-	return methods, closeAgent, nil
+	}
 }
 
 func identityFiles(explicit string) ([]string, error) {

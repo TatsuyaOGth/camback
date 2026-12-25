@@ -215,6 +215,7 @@ type fakePrompter struct {
 func (f *fakePrompter) Password(string) (string, error) {
 	return "", errors.New("no password in tests")
 }
+func (f *fakePrompter) SavedPassword(string) string  { return "" }
 func (f *fakePrompter) Confirm(string) (bool, error) { f.confirms++; return f.confirm, nil }
 func (f *fakePrompter) Warn(msg string)              { f.warnings = append(f.warnings, msg) }
 
