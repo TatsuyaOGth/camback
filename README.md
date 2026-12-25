@@ -24,11 +24,37 @@ NAS 上の構成はカードと同じです：`<dest>/<カード上のパス>`�
 
 ### インストール
 
+[Releases](https://github.com/TatsuyaOGth/camback/releases/latest) から、使う PC に合ったファイルをダウンロードして展開し、中の `camback`（Windows は `camback.exe`）を `PATH` の通ったフォルダに置きます。
+
+| OS | ファイル |
+| --- | --- |
+| macOS（Apple シリコン） | `camback_macos_arm64.tar.gz` |
+| macOS（Intel） | `camback_macos_amd64.tar.gz` |
+| Windows | `camback_windows_amd64.zip`（ARM 版 Windows は `camback_windows_arm64.zip`） |
+| Linux | `camback_linux_amd64.tar.gz`（ARM は `camback_linux_arm64.tar.gz`） |
+
+macOS と Linux では、ターミナルからまとめて実行できます（ファイル名は上の表に合わせて変えてください）。
+
+```sh
+curl -fL https://github.com/TatsuyaOGth/camback/releases/latest/download/camback_macos_arm64.tar.gz | tar -xzf - camback
+sudo mkdir -p /usr/local/bin && sudo mv camback /usr/local/bin/
+camback --version
+```
+
+ダウンロードしたファイルが壊れていないかは、同じページの `checksums.txt`（SHA-256）で確かめられます。
+
+Go が入っていれば、ソースからもインストールできます。
+
 ```sh
 go install github.com/TatsuyaOGth/camback/cmd/camback@latest
 ```
 
-`./scripts/build.sh [出力先]` で、全 OS 向けの実行ファイルをまとめて作ることもできます。
+#### 警告が出たとき
+
+実行ファイルには署名をしていないので、ブラウザでダウンロードした場合は、初回の実行時に OS が警告を出して止めることがあります。上のページから入手したものであることを確かめてから、次の方法で許可してください。
+
+- **macOS**（「開発元を検証できない」「マルウェアが含まれていないことを検証できませんでした」など）：警告を閉じ、「システム設定 → プライバシーとセキュリティ」の「セキュリティ」にある「このまま開く」を押してから、もう一度実行します（このボタンは、実行しようとしてから約1時間だけ表示されます）。ターミナルで `xattr -d com.apple.quarantine <camback の場所>` を実行しても許可できます。
+- **Windows**（「Windows によって PC が保護されました」）：「詳細情報 → 実行」を押します。または、PowerShell で `Unblock-File <camback.exe の場所>` を実行します。
 
 ### 設定
 
@@ -164,6 +190,15 @@ go test ./...                    # 単体テスト（exiftool がなければ一
 go test -count=1 -tags e2e ./e2e/...   # Docker の OpenSSH サーバーを相手にした E2E テスト（Linux のみ、Docker と exiftool が必要）
 ```
 
+全 OS 向けの実行ファイルは `./scripts/build.sh [出力先]` でまとめて作れます。
+
+`v` で始まるタグを push すると、GitHub Actions が [GoReleaser](https://goreleaser.com/) で全 OS 分をビルドし、GitHub Releases に公開します。
+
+```sh
+git tag -a v0.3.0 -m v0.3.0 && git push origin v0.3.0
+goreleaser release --snapshot --clean   # 公開せずに、同じものを dist/ に作る
+```
+
 ### ライセンス
 
 MIT
@@ -208,11 +243,49 @@ The NAS layout mirrors the card: `<dest>/<path on the card>`, for example
 
 ### Install
 
+Download the file for your PC from
+[Releases](https://github.com/TatsuyaOGth/camback/releases/latest), extract
+it, and put `camback` (`camback.exe` on Windows) in a folder on your `PATH`.
+
+| OS | File |
+| --- | --- |
+| macOS (Apple silicon) | `camback_macos_arm64.tar.gz` |
+| macOS (Intel) | `camback_macos_amd64.tar.gz` |
+| Windows | `camback_windows_amd64.zip` (Windows on Arm: `camback_windows_arm64.zip`) |
+| Linux | `camback_linux_amd64.tar.gz` (Arm: `camback_linux_arm64.tar.gz`) |
+
+On macOS and Linux you can do it all in a terminal (change the file name to
+the one in the table):
+
+```sh
+curl -fL https://github.com/TatsuyaOGth/camback/releases/latest/download/camback_macos_arm64.tar.gz | tar -xzf - camback
+sudo mkdir -p /usr/local/bin && sudo mv camback /usr/local/bin/
+camback --version
+```
+
+To check a download, compare it with `checksums.txt` (SHA-256) on the same
+page.
+
+With Go installed, you can also install from source:
+
 ```sh
 go install github.com/TatsuyaOGth/camback/cmd/camback@latest
 ```
 
-Or build binaries for every OS with `./scripts/build.sh [output-dir]`.
+#### If your OS blocks camback
+
+The binaries are not signed, so your OS may stop one downloaded with a
+browser the first time you run it. Make sure it came from the page above,
+then allow it:
+
+- **macOS** (the developer cannot be verified, or Apple could not verify it
+  is free of malware): close the warning, click *Open Anyway* under
+  *System Settings → Privacy & Security → Security*, and run camback again.
+  The button is only there for about an hour after you tried to run it.
+  Running `xattr -d com.apple.quarantine <path to camback>` in a terminal
+  also allows it.
+- **Windows** ("Windows protected your PC"): click *More info → Run anyway*,
+  or run `Unblock-File <path to camback.exe>` in PowerShell.
 
 ### Configure
 
@@ -425,6 +498,16 @@ types) are ignored with a warning, except `@revoked` lines, which abort.
 ```sh
 go test ./...                    # unit tests (some are skipped without exiftool)
 go test -count=1 -tags e2e ./e2e/...   # end-to-end tests against OpenSSH in Docker (Linux only; needs Docker and exiftool)
+```
+
+`./scripts/build.sh [output-dir]` builds binaries for every OS.
+
+Pushing a tag that starts with `v` makes GitHub Actions build every OS with
+[GoReleaser](https://goreleaser.com/) and publish them to GitHub Releases:
+
+```sh
+git tag -a v0.3.0 -m v0.3.0 && git push origin v0.3.0
+goreleaser release --snapshot --clean   # build the same files into dist/ without publishing
 ```
 
 ### License

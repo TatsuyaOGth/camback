@@ -39,6 +39,43 @@ jobs:
           go-version-file: go.mod
       - run: ./scripts/build.sh
 
+  # Builds what a release would contain (.goreleaser.yaml) without publishing
+  # it. The files can be downloaded from the run's page to try them.
+  release-snapshot:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # goreleaser needs the tags
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: check
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean
+      - name: Check the archives
+        run: |
+          cd dist
+          sha256sum --check checksums.txt
+          test "$(wc -l < checksums.txt)" -eq 6
+          tar -xzf camback_linux_amd64.tar.gz camback
+          ./camback --version | grep -- -snapshot-
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-snapshot
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          retention-days: 14
+
   # Runs camback against a real OpenSSH server in Docker (e2e/sshd).
   e2e:
     runs-on: ubuntu-latest
