@@ -301,3 +301,50 @@ func TestDoctorLogDir(t *testing.T) {
 	}
 	wantLines(t, out, "FAIL  log_dir: is a file, not a folder", "fix: change log_dir in the config")
 }
+
+func TestDoctorPendingLogs(t *testing.T) {
+	e := newDoctorEnv(t)
+	os.WriteFile(e.cfg, logDirConfig("/logs"), 0o644)
+	e.nas.Put("/logs", []byte("a file in the way"), time.Now())
+	e.run("--yes")
+	e.nas.Remove("/logs")
+	e.nas.MkdirAll("/logs")
+
+	_, out := e.doctor()
+	wantLines(t, out, "WARN  unsent logs: 1 log of earlier runs not on the NAS yet", "fix: the next camback run that connects sends them")
+	e.run("--yes")
+	if _, out := e.doctor(); strings.Contains(out, "unsent logs") {
+		t.Errorf("still reported after sending:\n%s", out)
+	}
+}
+
+func TestDoctorLocalRemote(t *testing.T) {
+	e := newDoctorEnv(t)
+	share := filepath.Join(t.TempDir(), "share")
+	e.useLocalRemote(share)
+	dialTraceFunc = func(context.Context, config.Remote, sftp.Prompter, *sftp.Trace) (transport.Transport, error) {
+		t.Error("a local remote must not use SFTP")
+		return nil, errors.New("unreachable")
+	}
+
+	code, out := e.doctor()
+	if code != ExitFailure {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	wantLines(t, out, "Remote \"nas\" ("+share+")\n  FAIL  folder: root "+share+" does not exist", "fix: mount the shared folder")
+
+	os.MkdirAll(filepath.Join(share, "photo", "GR3x"), 0o755)
+	code, out = e.doctor("--write-test")
+	if code != ExitOK {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	wantLines(t, out, "OK    folder: exists", "OK    dest: exists", "OK    write access: can write in /photo/GR3x")
+	for _, s := range []string{"sha256sum", "SFTP", "login"} {
+		if strings.Contains(out, s) {
+			t.Errorf("%s does not apply to a local folder:\n%s", s, out)
+		}
+	}
+	if left, _ := os.ReadDir(filepath.Join(share, "photo", "GR3x")); len(left) != 0 {
+		t.Errorf("probe files left behind: %v", left)
+	}
+}

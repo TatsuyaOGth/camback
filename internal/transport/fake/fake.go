@@ -127,18 +127,21 @@ func (f *FS) ReadDir(p transport.Path) ([]transport.FileInfo, error) {
 func (f *FS) MkdirAll(p transport.Path) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var missing []transport.Path
 	for q := p; ; q = q.Dir() {
-		if e, ok := f.entries[q]; ok {
-			if !e.dir {
-				return fmt.Errorf("mkdir %s: not a directory", q)
-			}
-		} else {
-			f.entries[q] = &entry{dir: true, mode: dirMode}
+		if e, ok := f.entries[q]; !ok {
+			missing = append(missing, q)
+		} else if !e.dir {
+			return fmt.Errorf("mkdir %s: not a directory", q) // creates nothing
 		}
 		if q == "/" || q == "." {
-			return nil
+			break
 		}
 	}
+	for _, q := range missing {
+		f.entries[q] = &entry{dir: true, mode: dirMode}
+	}
+	return nil
 }
 
 func (f *FS) Mkdir(p transport.Path) error {

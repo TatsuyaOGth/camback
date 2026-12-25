@@ -5,7 +5,7 @@ Backup your photos. Bring your memories back.
 
 ## 日本語
 
-camback は、カメラのメモリーカードの中身を SFTP で NAS に直接バックアップするコマンドラインツールです。macOS・Windows・Linux で同じように動きます。
+camback は、カメラのメモリーカードの中身を SFTP で NAS に直接バックアップするコマンドラインツールです。マウント済みの共有フォルダ（SMB）や外付けディスクにもバックアップできます。macOS・Windows・Linux で同じように動きます。
 
 - **新しいファイルだけをコピーします。** NAS にすでにある写真は飛ばすので、転送済みの写真をカードに残したままでもかまいません。
 - **既存のファイルは決して上書きしません。** 同じ名前で中身の*違う*写真・動画が NAS にある場合は、何もコピーせずに中断します（`--on-conflict` で、そのファイルだけ飛ばすことも、隣に別の名前で保存することもできます）。カメラの管理ファイル（データベースや XML）のように内容が変わっていくファイルは、古いものを残したまま、更新日時（UTC）付きの名前で隣に保存します（例：`MEDIAPRO_20261016-002627Z.XML`）。
@@ -20,7 +20,7 @@ NAS 上の構成はカードと同じです：`<dest>/<カード上のパス>`�
 - `PATH` の通った [ExifTool](https://exiftool.org/)
   - macOS：`brew install exiftool`
   - Windows：Windows 用の実行ファイルをダウンロードし、`exiftool(-k).exe` を `exiftool.exe` に名前を変える
-- NAS 側で SFTP が有効な SSH サーバー。Synology DSM の場合は「コントロールパネル → ファイルサービス → FTP → SFTP」で有効にし、ポート番号が設定ファイルと一致しているか確認してください。
+- NAS 側で SFTP が有効な SSH サーバー（[共有フォルダや外付けディスク](#共有フォルダsmbや外付けディスクに保存する)だけを使う場合は不要）。Synology DSM の場合は「コントロールパネル → ファイルサービス → FTP → SFTP」で有効にし、ポート番号が設定ファイルと一致しているか確認してください。
 
 ### インストール
 
@@ -44,6 +44,28 @@ NAS 上のファイルとフォルダのパーミッションは、`[remote.<名
 
 > **注意（Synology など ACL を使う NAS）：** Windows ACL が有効な共有フォルダでは、パーミッションの変更でファイルの ACL が変わることがあります。使う前に、1 枚だけ転送して File Station などでアクセス権が期待どおりか確認してください。
 
+### 共有フォルダ（SMB）や外付けディスクに保存する
+
+SFTP の代わりに、OS がマウントした共有フォルダや外付けディスクなど、PC から見えるフォルダを宛先にできます。`type = "local"` の remote を作り、`root` にそのフォルダを書きます。
+
+```toml
+[remote.share]
+type = "local"
+root = "/Volumes/photo"      # Windows の例：'\\nas\photo' や 'E:\photo'（\ を含むのでシングルクォートで囲む）
+
+[[camera]]
+id = "GR3x"
+match = [{ make = "RICOH IMAGING COMPANY, LTD.", model = "RICOH GR IIIx" }]
+remote = "share"
+dest = "/GR3x"               # root の下のパス。Windows でも / で区切る
+```
+
+- 認証は OS に任せます。先に Finder やエクスプローラーで共有フォルダに接続しておいてください。
+- `root` がなければ（マウントし忘れなど）、フォルダを作らずに中断します。ただし、Linux の `/mnt/photo` のようにマウントしていなくてもフォルダが残る場所は区別できないので、マウントポイントの中のフォルダを `root` にしてください（例：`/mnt/photo/camera`）。
+- 既存のファイルを上書きしないこと、一時ファイル名で書いて検証してから名前を変えることは、SFTP と同じです。
+- 検証は、書いたファイルを読み直して行います。NAS 側では計算できないので、共有フォルダではその分の通信が増えます。また、OS がメモリーに残している内容を読むことがあるので、ディスクやネットワークの先で起きた破損までは見つけられない場合があります。
+- `file_mode` / `dir_mode` は、Windows や、パーミッションのないファイルシステム（exFAT など）では使えません（転送の前に中断します）。
+
 ### 環境を点検する
 
 設定を書いたとき、PC を変えたときは、`camback doctor` でまとめて点検できます。項目ごとに `OK` / `WARN`（警告）/ `FAIL`（問題）と、`fix:` に対処方法を表示します。
@@ -55,10 +77,10 @@ camback doctor --write-test  # 各カメラの dest にプローブファイル�
 
 - exiftool が見つかるか、そのバージョン
 - 設定ファイルの場所（`--config` / `CAMBACK_CONFIG` / 既定の場所のどれか）と、検証の結果
-- remote ごとの接続：名前解決、TCP 接続、ホスト鍵、使われた認証方法（ssh-agent・鍵ファイル・パスワード）、SFTP
+- remote ごとの接続：名前解決、TCP 接続、ホスト鍵、使われた認証方法（ssh-agent・鍵ファイル・パスワード）、SFTP。`type = "local"` の場合は `root` のフォルダがあるか
 - カメラごとの `dest`：あるかどうかと、NAS 上の `sha256sum` が SFTP と同じファイルを読んでいるか（`shell_path_map` が正しいか）。`--write-test` を付けない場合は、`dest` にあるファイルを1つダウンロードして照合します
 - `--write-test` を付けた場合だけ：`dest` に書き込めるか、`file_mode` / `dir_mode` が反映されるか（`dest` がまだなければ、その上にある既存のフォルダで確かめます）
-- remote ごとの `log_dir`（設定した場合）：あるかどうかと、`--write-test` を付けた場合は書き込めるか
+- remote ごとの `log_dir`（設定した場合）：あるかどうかと、`--write-test` を付けた場合は書き込めるか。まだ送っていないログの件数
 - 挿さっているメモリーカード
 
 `run` と同じく、初めて接続する NAS ではホスト鍵を表示し、確認してから `~/.ssh/known_hosts` に追加します。問題（`FAIL`）が1つでもあれば終了コードは `1`、警告だけなら `0` です。
@@ -116,6 +138,7 @@ log_dir = "/home/camback/logs"
 - 実行の最後に、転送と同じ接続でアップロードします。失敗・中断した実行のログも送ります。写真と同じく一時ファイル名で書いてから名前を変えるので、途中までのログが正式な名前で残ることはありません。
 - `file_mode` / `dir_mode` を設定していれば、ログとそのフォルダにも使います。
 - NAS に保存できなくても実行は失敗にせず、警告を表示します。ログは PC には必ず残ります。
+- 保存できなかったログは、次に同じ remote へ接続した実行の最後（転送するものがないときも）にまとめて送ります。かける時間は合計 30 秒までで、残りはその次に回します。`--dry-run` では送りません。`log_dir` を変えた場合は新しい場所に送ります。送っていないログの件数は `camback doctor` で確認できます。
 
 ### SSH のパスワード入力をなくす
 
@@ -150,7 +173,8 @@ MIT
 ## English
 
 camback copies everything on a camera's memory card straight to a NAS over
-SFTP. It works the same on macOS, Windows and Linux.
+SFTP, or to a mounted shared folder (SMB) or an external disk. It works the
+same on macOS, Windows and Linux.
 
 - **Only new files are copied.** Photos already on the NAS are skipped, so you
   can leave old shots on the card.
@@ -177,7 +201,8 @@ The NAS layout mirrors the card: `<dest>/<path on the card>`, for example
   - macOS: `brew install exiftool`
   - Windows: download the Windows executable and rename `exiftool(-k).exe`
     to `exiftool.exe`
-- An SSH server with the SFTP subsystem enabled on the NAS. On Synology DSM:
+- An SSH server with the SFTP subsystem enabled on the NAS (not needed if you
+  only use [shared folders or external disks](#save-to-a-shared-folder-smb-or-an-external-disk)). On Synology DSM:
   *Control Panel → File Services → FTP → SFTP*. Check that its port matches
   the one in your config.
 
@@ -213,6 +238,38 @@ transferring anything.
 > Windows ACLs, changing permissions can change a file's ACL. Transfer a
 > single photo first and check its access rights, e.g. in File Station.
 
+### Save to a shared folder (SMB) or an external disk
+
+Instead of SFTP, the destination can be any folder this PC sees: a shared
+folder the OS has mounted, an external disk and so on. Make a remote with
+`type = "local"` and set `root` to the folder:
+
+```toml
+[remote.share]
+type = "local"
+root = "/Volumes/photo"      # on Windows, e.g. '\\nas\photo' or 'E:\photo' (single quotes, because of the \)
+
+[[camera]]
+id = "GR3x"
+match = [{ make = "RICOH IMAGING COMPANY, LTD.", model = "RICOH GR IIIx" }]
+remote = "share"
+dest = "/GR3x"               # below root; always with /, on Windows too
+```
+
+- The OS handles the login. Connect to the shared folder in Finder or
+  Explorer first.
+- If `root` does not exist (say, the share is not mounted), camback stops and
+  does not create it. It cannot tell when the mount point stays there without
+  the share, like `/mnt/photo` on Linux: use a folder inside the share as
+  `root` (e.g. `/mnt/photo/camera`).
+- As with SFTP, existing files are never replaced, and files are written
+  under a temporary name and verified before they get their final one.
+- Files are verified by reading them back. The NAS cannot hash them itself,
+  so on a shared folder this adds network traffic. The OS may answer from its
+  memory, so damage on the disk or beyond the network can go unnoticed.
+- `file_mode` / `dir_mode` do not work on Windows or on file systems without
+  permissions (such as exFAT); camback stops before transferring.
+
 ### Check your setup
 
 After writing the config, or on a new PC, `camback doctor` checks
@@ -228,7 +285,8 @@ camback doctor --write-test  # writes and removes a probe file in each camera's 
 - which config file is used (from `--config`, `CAMBACK_CONFIG` or the
   default location) and whether it is valid
 - the connection to each remote: name lookup, TCP connection, host key, how
-  the login worked (ssh-agent, key file or password), SFTP
+  the login worked (ssh-agent, key file or password), SFTP; for
+  `type = "local"`, whether the `root` folder exists
 - each camera's `dest`: whether it exists, and whether `sha256sum` on the NAS
   reads the same file as SFTP (that `shell_path_map` is right). Without
   `--write-test` this downloads one file already in `dest` to compare.
@@ -236,7 +294,8 @@ camback doctor --write-test  # writes and removes a probe file in each camera's 
   `file_mode` / `dir_mode` are applied (in the nearest existing folder above
   `dest` if `dest` does not exist yet)
 - each remote's `log_dir`, if set: whether it exists, and with
-  `--write-test`, whether camback can write there
+  `--write-test`, whether camback can write there; and how many logs are
+  still waiting to be sent
 - the memory cards that are inserted
 
 As with `run`, an unknown NAS shows its host key and is added to
@@ -332,6 +391,11 @@ log_dir = "/home/camback/logs"
 - `file_mode` / `dir_mode`, if set, apply to the log and its folders.
 - If the log cannot be saved on the NAS, the run does not fail; camback
   warns, and the log is always kept on the PC.
+- Logs that could not be saved are sent at the end of the next run that
+  connects to the same remote, even if it has nothing to transfer. This takes
+  30 seconds at most; the rest waits for the run after. `--dry-run` sends
+  nothing. If `log_dir` changed, they go to the new place. `camback doctor`
+  shows how many are waiting.
 
 ### SSH without typing a password
 

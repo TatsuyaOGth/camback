@@ -92,8 +92,11 @@ func (l *Log) Close() error {
 // RemotePath is where the log goes under logDir on the NAS: a folder per
 // year, so that no folder grows without end.
 func (l *Log) RemotePath(logDir string) transport.Path {
-	return transport.Path(logDir).Join(l.Start.Format("2006"), filepath.Base(l.Path))
+	return transport.Path(logDir).Join(l.remoteRel())
 }
+
+// remoteRel is the log's path below log_dir.
+func (l *Log) remoteRel() string { return l.Start.Format("2006") + "/" + filepath.Base(l.Path) }
 
 // maxHostLen keeps file names short; a host name is rarely longer.
 const maxHostLen = 32

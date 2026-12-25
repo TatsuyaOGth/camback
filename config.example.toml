@@ -31,9 +31,19 @@ shell_path_map = { "/photo" = "/volume1/photo", "/home" = "/volume1/homes/me" }
 
 # Also save each run's log here (absolute SFTP path), so that the logs of
 # every PC are in one place: <log_dir>/<year>/camback-<time>-<PC>-<id>.jsonl.
-# The log stays on this PC too; if it cannot be copied, the run only warns.
+# The log stays on this PC too; if it cannot be copied, the run only warns,
+# and the next run that connects sends it.
 # file_mode / dir_mode above apply to it. Omit to keep logs on this PC only.
 # log_dir = "/home/camback/logs"
+
+# A destination that is not SFTP: a shared folder the OS has mounted (SMB), an
+# external disk or any other folder. dest (and log_dir) are paths below root,
+# always written with "/". root must exist: camback stops when the share is
+# not mounted. host, port, user, identity_file and shell_path_map do not
+# apply; file_mode, dir_mode and log_dir do.
+# [remote.share]
+# type = "local"                # "sftp" (default) or "local"
+# root = "/Volumes/photo"       # Windows: root = '\\nas\photo' or 'E:\photo' (single quotes)
 
 [defaults]
 verify = "hash"   # "hash" (sha256sum on the NAS, or read-back) or "size"
@@ -68,7 +78,7 @@ exif_cache = true
 id = "GR3x"
 match = [{ make = "RICOH IMAGING COMPANY, LTD.", model = "RICOH GR IIIx" }]
 remote = "nas"
-dest = "/photo/GR3x"          # absolute SFTP path; the card's structure is mirrored below it
+dest = "/photo/GR3x"          # absolute SFTP path (type = "local": below root); the card's structure is mirrored below it
 
 [[camera]]
 id = "X-E4"

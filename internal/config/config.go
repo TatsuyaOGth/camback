@@ -57,8 +57,20 @@ type Config struct {
 	Cameras  []Camera          `toml:"camera"`
 }
 
-// Remote is an SFTP destination.
+// Remote types.
+const (
+	TypeSFTP  = "sftp"
+	TypeLocal = "local"
+)
+
+// Remote is a destination: an SFTP server, or a folder of this PC (a shared
+// folder the OS has mounted, an external disk).
 type Remote struct {
+	Type string `toml:"type"` // TypeSFTP (default) or TypeLocal
+	// Root is the folder of a TypeLocal remote, as an OS path. dest and
+	// log_dir are below it. The other keys down to ShellPathMap are for
+	// TypeSFTP only.
+	Root         string `toml:"root"`
 	Host         string `toml:"host"`
 	Port         int    `toml:"port"`
 	User         string `toml:"user"`
@@ -71,9 +83,20 @@ type Remote struct {
 	// server; a pointer, so that an explicit 0 is an error, not "unset".
 	FileMode *fs.FileMode `toml:"file_mode"`
 	DirMode  *fs.FileMode `toml:"dir_mode"`
-	// LogDir, if set, is an absolute SFTP path where each run's log is
+	// LogDir, if set, is an absolute path on the remote where each run's log is
 	// copied too, so that the logs of every PC are in one place.
 	LogDir string `toml:"log_dir"`
+}
+
+// IsLocal reports whether the remote is a folder of this PC.
+func (r Remote) IsLocal() bool { return r.Type == TypeLocal }
+
+// String says where the remote is: user@host:port, or the root folder.
+func (r Remote) String() string {
+	if r.IsLocal() {
+		return r.Root
+	}
+	return fmt.Sprintf("%s@%s:%d", r.User, r.Host, r.Port)
 }
 
 // Defaults holds settings shared by every camera.
@@ -221,7 +244,10 @@ func (c *Config) applyDefaults() {
 		c.Defaults.ExifCheck = ExifCheckAll
 	}
 	for name, r := range c.Remotes {
-		if r.Port == 0 {
+		if r.Type == "" {
+			r.Type = TypeSFTP
+		}
+		if r.Port == 0 && r.Type == TypeSFTP {
 			r.Port = 22
 		}
 		if strings.HasPrefix(r.LogDir, "/") {
@@ -274,14 +300,40 @@ func (c *Config) Validate() error {
 	sort.Strings(names) // map iteration order is random in Go; sort for stable messages
 	for _, name := range names {
 		r := c.Remotes[name]
-		if r.Host == "" {
-			add("remote.%s.host: required", name)
-		}
-		if r.User == "" {
-			add("remote.%s.user: required", name)
-		}
-		if r.Port < 1 || r.Port > 65535 {
-			add("remote.%s.port: out of range: %d", name, r.Port)
+		switch r.Type {
+		case TypeSFTP:
+			if r.Host == "" {
+				add("remote.%s.host: required", name)
+			}
+			if r.User == "" {
+				add("remote.%s.user: required", name)
+			}
+			if r.Port < 1 || r.Port > 65535 {
+				add("remote.%s.port: out of range: %d", name, r.Port)
+			}
+			if r.Root != "" {
+				add("remote.%s.root: only for type = %q", name, TypeLocal)
+			}
+		case TypeLocal:
+			switch {
+			case r.Root == "":
+				add("remote.%s.root: required for type = %q", name, TypeLocal)
+			case !absOnAnyOS(r.Root):
+				add("remote.%s.root: %q must be an absolute path", name, r.Root)
+			}
+			for _, k := range []struct {
+				key string
+				set bool
+			}{
+				{"host", r.Host != ""}, {"port", r.Port != 0}, {"user", r.User != ""},
+				{"identity_file", r.IdentityFile != ""}, {"shell_path_map", r.ShellPathMap != nil},
+			} {
+				if k.set {
+					add("remote.%s.%s: only for type = %q", name, k.key, TypeSFTP)
+				}
+			}
+		default:
+			add("remote.%s.type: must be %q or %q, got %q", name, TypeSFTP, TypeLocal, r.Type)
 		}
 		for k, v := range r.ShellPathMap {
 			if !strings.HasPrefix(k, "/") || !strings.HasPrefix(v, "/") {
@@ -289,7 +341,7 @@ func (c *Config) Validate() error {
 			}
 		}
 		if r.LogDir != "" && !strings.HasPrefix(r.LogDir, "/") {
-			add("remote.%s.log_dir: %q must be an absolute SFTP path starting with /", name, r.LogDir)
+			add("remote.%s.log_dir: %q must be an %s", name, r.LogDir, pathKind(r))
 		}
 		checkMode := func(key string, m *fs.FileMode, owner fs.FileMode, ownerName string) {
 			switch {
@@ -335,14 +387,34 @@ func (c *Config) Validate() error {
 			}
 			matchOwner[key] = label
 		}
-		if _, ok := c.Remotes[cam.Remote]; !ok {
+		r, ok := c.Remotes[cam.Remote]
+		if !ok {
 			add("%s: remote %q is not defined", label, cam.Remote)
 		}
 		if !strings.HasPrefix(cam.Dest, "/") {
-			add("%s: dest %q must be an absolute SFTP path starting with /", label, cam.Dest)
+			add("%s: dest %q must be an %s", label, cam.Dest, pathKind(r))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// pathKind describes dest and log_dir on r, for error messages.
+func pathKind(r Remote) string {
+	if r.IsLocal() {
+		return "absolute path below root, starting with / (on Windows too)"
+	}
+	return "absolute SFTP path starting with /"
+}
+
+// absOnAnyOS reports whether p is an absolute path on some OS. One config is
+// shared between PCs, so a root for another OS is not an error here; it is
+// when this PC uses it.
+func absOnAnyOS(p string) bool {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\\`) || p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		return true
+	}
+	letter := len(p) >= 3 && (p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z')
+	return letter && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
 // Camera returns the camera profile with the given id.

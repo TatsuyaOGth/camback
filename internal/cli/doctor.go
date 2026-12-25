@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/TatsuyaOGth/camback/internal/applog"
 	"github.com/TatsuyaOGth/camback/internal/camera"
 	"github.com/TatsuyaOGth/camback/internal/config"
 	"github.com/TatsuyaOGth/camback/internal/execute"
@@ -42,8 +43,9 @@ func (a *app) doctorCmd() *cobra.Command {
 		Short: "Check exiftool, the config, the NAS connections and the cards",
 		Long: `doctor checks what camback needs and reports each item as OK, WARN or FAIL,
 with what to do about it: exiftool, the config file, each remote (name lookup,
-TCP connection, host key, login, SFTP), each camera's dest and sha256sum on
-the NAS, each remote's log_dir, and the memory cards that are inserted.
+TCP connection, host key, login, SFTP; for type = "local", its folder), each
+camera's dest and sha256sum on the NAS, each remote's log_dir, and the memory
+cards that are inserted.
 
 Without --write-test nothing is written to the NAS, and sha256sum is checked
 against a file already in dest. As with "camback run", an unknown host key
@@ -192,7 +194,7 @@ func (w *warnCollector) Warn(msg string) { w.warnings = append(w.warnings, msg) 
 // camera that uses it. Only a cancellation (Ctrl-C) is returned as an error.
 func (a *app) doctorRemote(ctx context.Context, d *doctor, cfg *config.Config, name string, writeTest bool) error {
 	r := cfg.Remotes[name]
-	d.section(fmt.Sprintf("Remote %q (%s@%s:%d)", name, r.User, r.Host, r.Port))
+	d.section(fmt.Sprintf("Remote %q (%s)", name, r))
 	var cams []*config.Camera
 	for i := range cfg.Cameras {
 		if cfg.Cameras[i].Remote == name {
@@ -200,13 +202,23 @@ func (a *app) doctorRemote(ctx context.Context, d *doctor, cfg *config.Config, n
 		}
 	}
 
-	p := &warnCollector{Prompter: a.prompt}
-	tr := &sftp.Trace{}
-	t, err := dialTraceFunc(ctx, r, p, tr)
-	for _, w := range p.warnings {
-		d.report(statusWarn, "known_hosts", w, "remove or fix that line")
+	var t transport.Transport
+	var err error
+	if r.IsLocal() {
+		if t, err = a.connect(ctx, r); err != nil {
+			d.report(statusFail, "folder", err.Error(), "mount the shared folder or connect the disk, or change root in the config")
+		} else {
+			d.report(statusOK, "folder", "exists", "")
+		}
+	} else {
+		p := &warnCollector{Prompter: a.prompt}
+		tr := &sftp.Trace{}
+		t, err = dialTraceFunc(ctx, r, p, tr)
+		for _, w := range p.warnings {
+			d.report(statusWarn, "known_hosts", w, "remove or fix that line")
+		}
+		d.connection(r, tr, err)
 	}
-	d.connection(r, tr, err)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -335,21 +347,24 @@ func (d *doctor) dest(ctx context.Context, t transport.Transport, remoteName str
 		d.report(statusWarn, what, "does not exist yet",
 			"camback creates it on the first run; if this camera has been backed up before, check dest")
 	default:
-		d.report(statusFail, what, err.Error(), fmt.Sprintf("check that %s may read it", r.User))
+		d.report(statusFail, what, err.Error(), fmt.Sprintf("check that %s may read it", account(r)))
 		return
 	}
 
 	if !writeTest {
-		d.remoteHashReadOnly(ctx, t, dest, exists, shellNote)
+		if !r.IsLocal() { // a local folder is always read back
+			d.remoteHashReadOnly(ctx, t, dest, exists, shellNote)
+		}
 		d.report(statusSkip, "write access", "not checked; use --write-test", "")
 		return
 	}
-	d.writeTest(t, r, dir, true, shellNote)
+	d.writeTest(t, r, dir, !r.IsLocal(), shellNote)
 }
 
 // logDir checks the folder where the remote keeps the logs of every PC.
 func (d *doctor) logDir(t transport.Transport, remoteName string, r config.Remote, writeTest bool) {
 	d.section(fmt.Sprintf("Logs (%s:%s)", remoteName, r.LogDir))
+	d.pendingLogs(remoteName, r)
 	const what = "log_dir"
 	dir := transport.Path(r.LogDir)
 	fi, err := t.Stat(dir)
@@ -368,7 +383,7 @@ func (d *doctor) logDir(t transport.Transport, remoteName string, r config.Remot
 		d.report(statusWarn, what, "does not exist yet",
 			"camback creates it on the first run; if logs were saved there before, check log_dir")
 	default:
-		d.report(statusFail, what, err.Error(), fmt.Sprintf("check that %s may read it", r.User))
+		d.report(statusFail, what, err.Error(), fmt.Sprintf("check that %s may read it", account(r)))
 		return
 	}
 	if !writeTest {
@@ -376,6 +391,23 @@ func (d *doctor) logDir(t transport.Transport, remoteName string, r config.Remot
 		return
 	}
 	d.writeTest(t, r, dir, false, "")
+}
+
+// pendingLogs reports the logs that earlier runs could not copy to log_dir.
+func (d *doctor) pendingLogs(remoteName string, r config.Remote) {
+	const what = "unsent logs"
+	dir, err := applog.OutboxDir()
+	if err != nil {
+		return // nothing can have been queued
+	}
+	pending, err := applog.Outbox{Dir: dir}.List(remoteName)
+	switch {
+	case err != nil:
+		d.report(statusWarn, what, err.Error(), "")
+	case len(pending) > 0:
+		d.report(statusWarn, what, fmt.Sprintf("%s of earlier runs not on %s yet", plural(len(pending), "log"), logPlace(r)),
+			"the next camback run that connects sends them")
+	}
 }
 
 // remoteHashReadOnly compares sha256sum on the NAS with a download of a
@@ -437,7 +469,7 @@ func (d *doctor) writeTest(t transport.Transport, r config.Remote, dir transport
 	if err != nil {
 		t.Remove(probe)
 		d.report(statusFail, "write access", fmt.Sprintf("cannot write in %s: %v", dir, err),
-			fmt.Sprintf("give %s write permission on that shared folder", r.User))
+			fmt.Sprintf("give %s write permission on that shared folder", account(r)))
 		return
 	}
 	d.report(statusOK, "write access", "can write in "+dir.String(), "")
@@ -473,6 +505,14 @@ func (d *doctor) writeTest(t transport.Transport, r config.Remote, dir transport
 			d.report(statusWarn, "probe folder", fmt.Sprintf("cannot remove %s: %v", pdir, err), "delete it by hand")
 		}
 	}
+}
+
+// account is who needs access to the files on r.
+func account(r config.Remote) string {
+	if r.IsLocal() {
+		return "your account"
+	}
+	return r.User
 }
 
 // existingParent returns the nearest folder above p that exists.

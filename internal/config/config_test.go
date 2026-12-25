@@ -211,6 +211,37 @@ func TestLogDir(t *testing.T) {
 	}
 }
 
+func TestLocalRemote(t *testing.T) {
+	const camera = "\n[[camera]]\nid = \"GR3x\"\nvolume_label = \"GR\"\nremote = \"share\"\ndest = \"/GR3x\"\n"
+	parse := func(remote string) (*Config, error) { return Parse([]byte("[remote.share]\n" + remote + camera)) }
+
+	// Roots of every OS are valid: the config is shared between PCs.
+	for _, root := range []string{`/Volumes/photo`, `\\nas\photo`, `E:\photo`, `e:/photo`, `~/photo`} {
+		cfg, err := parse("type = \"local\"\nroot = '" + root + "'")
+		if err != nil {
+			t.Errorf("%s: %v", root, err)
+			continue
+		}
+		if r := cfg.Remotes["share"]; !r.IsLocal() || r.String() != root {
+			t.Errorf("remote = %+v", r)
+		}
+	}
+	for remote, want := range map[string]string{
+		`type = "smb"`:                                             `remote.share.type: must be "sftp" or "local", got "smb"`,
+		`type = "local"`:                                           `remote.share.root: required for type = "local"`,
+		"type = \"local\"\nroot = \"photo\"":                       `"photo" must be an absolute path`,
+		"type = \"local\"\nroot = \"E:photo\"":                     `"E:photo" must be an absolute path`,
+		"type = \"local\"\nroot = \"/p\"\nhost = \"nas\"":          `remote.share.host: only for type = "sftp"`,
+		"type = \"local\"\nroot = \"/p\"\nport = 22":               `remote.share.port: only for type = "sftp"`,
+		"type = \"local\"\nroot = \"/p\"\nlog_dir = \"logs\"":      "must be an absolute path below root",
+		"host = \"nas\"\nuser = \"me\"\nroot = \"/Volumes/photo\"": `remote.share.root: only for type = "local"`,
+	} {
+		if _, err := parse(remote); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: error %v does not mention %q", remote, err, want)
+		}
+	}
+}
+
 func TestExampleConfig(t *testing.T) {
 	if _, err := Load(filepath.Join("..", "..", "config.example.toml")); err != nil {
 		t.Fatal(err)

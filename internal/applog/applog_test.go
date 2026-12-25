@@ -2,6 +2,7 @@ package applog
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -39,6 +40,7 @@ func openTemp(t *testing.T) *Log {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("LocalAppData", home)
 	t.Setenv("XDG_STATE_HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
 	lg, err := Open()
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +131,116 @@ func TestUploadModeNotApplied(t *testing.T) {
 		t.Errorf("log saved although its mode was not applied")
 	}
 	if p := nas.Paths(); len(p) != 0 {
+		t.Errorf("temporary file left behind: %v", p)
+	}
+}
+
+func TestOutbox(t *testing.T) {
+	lg := openTemp(t)
+	lg.Info("start")
+	lg.Close()
+	box := Outbox{Dir: filepath.Join(t.TempDir(), "outbox")}
+	list := func(remote string) []Pending {
+		t.Helper()
+		p, err := box.List(remote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := list("nas"); len(p) != 0 { // no folder yet
+		t.Fatalf("pending = %v", p)
+	}
+	for range 2 { // adding a log again does not duplicate it
+		if err := box.Add(lg, "nas"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(box.Dir, "damaged.json"), nil, 0o600)
+	if p := list("other"); len(p) != 0 {
+		t.Errorf("another remote's logs: %v", p)
+	}
+	p := list("nas")
+	if len(p) != 1 || p[0].Local != lg.Path {
+		t.Fatalf("pending = %v", p)
+	}
+
+	nas := fake.New()
+	if err := box.Send(nas, p[0], "/logs", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(lg.Path)
+	if got, _ := nas.Get(lg.RemotePath("/logs")); string(got) != string(want) {
+		t.Errorf("sent %q, want %q", got, want)
+	}
+	if p := list("nas"); len(p) != 0 {
+		t.Errorf("still pending after sending: %v", p)
+	}
+
+	// Already on the NAS: the earlier copy had finished after all.
+	box.Add(lg, "nas")
+	if err := box.Send(nas, list("nas")[0], "/logs", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if p := list("nas"); len(p) != 0 {
+		t.Errorf("still pending although on the NAS: %v", p)
+	}
+
+	// Deleted from this PC: nothing left to send.
+	box.Add(lg, "nas")
+	os.Remove(lg.Path)
+	if p := list("nas"); len(p) != 0 {
+		t.Errorf("a deleted log is pending: %v", p)
+	}
+	if left, _ := os.ReadDir(box.Dir); len(left) != 0 {
+		t.Errorf("entries left in the outbox: %v", left)
+	}
+}
+
+// rivalNAS lets another upload of the same log start, and fail, right before
+// the first one is renamed.
+type rivalNAS struct {
+	*fake.FS
+	rival func()
+}
+
+func (r *rivalNAS) Rename(from, to transport.Path) error {
+	r.rival()
+	return r.FS.Rename(from, to)
+}
+
+type brokenWrites struct{ *fake.FS }
+
+type brokenWriter struct{ io.WriteCloser }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("connection lost") }
+
+func (b brokenWrites) Create(p transport.Path) (io.WriteCloser, error) {
+	w, err := b.FS.Create(p)
+	return brokenWriter{w}, err
+}
+
+// Two runs can send the same pending log at once: neither may touch the
+// other's temporary file.
+func TestUploadConcurrent(t *testing.T) {
+	lg := openTemp(t)
+	lg.Info("start")
+	lg.Close()
+	want, _ := os.ReadFile(lg.Path)
+	nas := fake.New()
+	dest := lg.RemotePath("/logs")
+	r := &rivalNAS{FS: nas, rival: func() {
+		if err := Upload(brokenWrites{nas}, lg.Path, dest, 0, 0); err == nil {
+			t.Error("the rival upload should fail")
+		}
+	}}
+	if err := Upload(r, lg.Path, dest, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := nas.Get(dest); string(got) != string(want) {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+	if p := nas.Paths(); len(p) != 1 {
 		t.Errorf("temporary file left behind: %v", p)
 	}
 }

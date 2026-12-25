@@ -1,6 +1,8 @@
 package applog
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,9 @@ import (
 	"github.com/TatsuyaOGth/camback/internal/execute"
 	"github.com/TatsuyaOGth/camback/internal/transport"
 )
+
+// ErrExists means the NAS already has a file with the log's name.
+var ErrExists = errors.New("already exists")
 
 // Upload copies the closed log file at local to dest on the NAS, the same
 // way files from the card are saved: under a temporary name first, then
@@ -26,7 +31,11 @@ func Upload(t transport.Transport, local string, dest transport.Path, fileMode, 
 	if err := execute.MkdirAll(t, dest.Dir(), dirMode); err != nil {
 		return fmt.Errorf("mkdir %s: %w", dest.Dir(), err)
 	}
-	tmp := dest.Dir().Join("." + dest.Base() + execute.TempSuffix)
+	// A name of its own for each attempt: two runs can send the same unsent
+	// log at once, and must not write to one temporary file.
+	b := make([]byte, 4)
+	rand.Read(b)
+	tmp := dest.Dir().Join("." + dest.Base() + "-" + hex.EncodeToString(b) + execute.TempSuffix)
 	w, err := t.Create(tmp)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", tmp, err)
@@ -57,7 +66,7 @@ func Upload(t transport.Transport, local string, dest transport.Path, fileMode, 
 	}
 	if err := t.Rename(tmp, dest); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%s already exists", dest)
+			return fmt.Errorf("%s %w", dest, ErrExists)
 		}
 		return fmt.Errorf("rename to %s: %w", dest, err)
 	}
