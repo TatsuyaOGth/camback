@@ -35,7 +35,10 @@ type Trace struct {
 	HostKey      ssh.PublicKey // the server's host key, once it was shown
 	HostKeyAdded bool          // the user trusted it just now; it was added to known_hosts
 	Auth         string        // how the login succeeded, e.g. "password"
-	Failed       Stage         // the stage that failed; 0 when DialTrace succeeded
+	// SavedRejected is set when the server did not accept the password saved
+	// by "camback login".
+	SavedRejected bool
+	Failed        Stage // the stage that failed; 0 when DialTrace succeeded
 
 	authTried bool // a password was asked or a key the server accepted was used
 }
@@ -159,6 +162,13 @@ func (t *Trace) signer(s ssh.Signer, how string) ssh.Signer {
 func (t *Trace) method(how string) {
 	if t != nil {
 		t.Auth, t.authTried = how, true
+	}
+}
+
+// savedRejected notes that the server did not accept the saved password.
+func (t *Trace) savedRejected() {
+	if t != nil {
+		t.SavedRejected = true
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/term"
+
+	"github.com/TatsuyaOGth/camback/internal/credential"
 )
 
 // errNotInteractive is returned when input is needed but stdin is not a terminal.
@@ -107,6 +109,18 @@ func (p *termPrompter) Password(prompt string) (string, error) {
 		term.Restore(fd, state)
 	}
 	return string(b), err
+}
+
+// SavedPassword returns the password "camback login" saved for account, or ""
+// if there is none. A store that cannot be read is only a warning: the
+// password can still be typed. The OS may show a dialog to unlock the store,
+// hence await.
+func (p *termPrompter) SavedPassword(account string) string {
+	pw, err := await(p.ctx, func() (string, error) { return credential.Get(account) })
+	if err != nil && !errors.Is(err, credential.ErrNotFound) && p.ctx.Err() == nil {
+		p.Warn(fmt.Sprintf("cannot read the saved password for %s: %v", account, err))
+	}
+	return pw
 }
 
 // Warn shows a warning; it needs no answer, so it works without a terminal.
